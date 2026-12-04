@@ -1,6 +1,8 @@
--- Tenshi Fruits V3 (V2.4 + Fruits page): standalone client tools and runtime diagnostics.
+-- Tenshi Fruits V3 (versioned: see VERSION below): standalone client tools and runtime diagnostics.
 -- Gameplay automation is intentionally not claimed without verified integration.
 local function boot()
+    local VERSION="3.7"
+    local CHANGES="3.7  travel speed control, fruit rarity\n3.6  fruit skill unlock levels\n3.5  saved mastery/boss targets\n3.4  auto collect fruit, tidier UI\n3.3  boss farming\n3.2  mastery\n3.1  fruits page"
     if not game:IsLoaded() then game.Loaded:Wait() end
     local Players=game:GetService("Players")
     local RunService=game:GetService("RunService")
@@ -12,7 +14,7 @@ local function boot()
     assert(lp,"Run in a Roblox client")
     local env=getgenv and getgenv() or _G
     if env.__TenshiFruitsV2 then pcall(env.__TenshiFruitsV2.destroy) end
-    local state: {[string]: any}={dead=false,connections={},esp={},visual={},tween=nil,logs={},flags={Players=false,Enemies=false,Fruits=false,FruitNotify=true,MasteryGoal=false,AutoFruit=false,BossFarm=false,BossAllowHigher=false,NPCs=false,Chests=false,Boats=false,SeaBeasts=false,AutoChest=false,AutoQuest=false,AutoAura=false,AutoKen=false,AutoRace=false,AutoTransform=false,AutoStats=false,Fullbright=false,NoFog=false,FOV=false,AutoEquip=false,EnemyAssist=false},fov=80,toolIndex=1}
+    local state: {[string]: any}={dead=false,connections={},esp={},visual={},tween=nil,logs={},flags={Players=false,Enemies=false,Fruits=false,FruitNotify=true,MasteryGoal=false,AutoFruit=false,BossFarm=false,BossAllowHigher=false,NPCs=false,Chests=false,Boats=false,SeaBeasts=false,AutoChest=false,AutoQuest=false,AutoAura=false,AutoKen=false,AutoRace=false,AutoTransform=false,AutoStats=false,Fullbright=false,NoFog=false,FOV=false,AutoEquip=false,EnemyAssist=false},fov=80,toolIndex=1,speedMul=1,fruitMinRarity=0}
     env.__TenshiFruitsV2=state
     local function connect(signal,fn)
         local c=signal:Connect(fn);table.insert(state.connections,c);return c
@@ -52,7 +54,7 @@ local function boot()
     local function label(parent,text,height,color,size)
         return instance("TextLabel",{BackgroundTransparency=1,Text=text,TextColor3=color or C.text,Font=Enum.Font.Code,TextSize=size or 12,TextXAlignment=Enum.TextXAlignment.Left,TextYAlignment=Enum.TextYAlignment.Center,TextWrapped=true,AutomaticSize=Enum.AutomaticSize.Y,Size=UDim2.new(1,0,0,math.min(height or 28,28))},parent)
     end
-    local title=label(bar,"TENSHI FRUITS\nClient tools · v3.0",40,C.text,12);title.Position=UDim2.fromOffset(12,4);title.Size=UDim2.fromOffset(160,40)
+    local title=label(bar,"TENSHI FRUITS\nClient tools · v"..VERSION,40,C.text,12);title.Position=UDim2.fromOffset(12,4);title.Size=UDim2.fromOffset(160,40)
     local tabs=instance("Frame",{BackgroundTransparency=1,Position=UDim2.fromOffset(178,9),Size=UDim2.new(1,-224,0,30)},bar)
     instance("UIListLayout",{FillDirection=Enum.FillDirection.Horizontal,Padding=UDim.new(0,5)},tabs)
     local function button(parent,text,callback)
@@ -99,6 +101,14 @@ local function boot()
     end
     local function root() local ch=lp.Character;return ch and ch:FindFirstChild("HumanoidRootPart") end
     local function isWorldFruit(v) return v.Parent==workspace and v:IsA("Tool") and v:FindFirstChild("Handle")~=nil and v:FindFirstChild("Fruit")~=nil end
+    local fruitInfoModule
+    local function fruitRarity(tool)
+        if fruitInfoModule==nil then local ok,m=pcall(function() return require(game:GetService("ReplicatedStorage").FruitInfo) end);fruitInfoModule=ok and m or false end
+        if not fruitInfoModule then return nil end
+        local base=tool.Name:gsub(" Fruit$","")
+        local data=fruitInfoModule.DATA[base.."-"..base] or fruitInfoModule.DATA[tool.Name] or fruitInfoModule.DATA[base]
+        return data and data.Rarity
+    end
     local function character() local ch=lp.Character;local h=ch and ch:FindFirstChildOfClass("Humanoid");return ch,h end
     local function tools()
         local result={};for _,container in {lp:FindFirstChild("Backpack"),lp.Character} do
@@ -166,7 +176,7 @@ local function boot()
                 if anchor and (rp.Position-anchor.Position).Magnitude>8 then
                     if state.movementPurpose~="recovery" or not state.tween or state.tween.PlaybackState==Enum.PlaybackState.Completed then
                         stopMovement();state.movementPurpose="recovery"
-                        state.tween=TweenService:Create(rp,TweenInfo.new(math.clamp((rp.Position-anchor.Position).Magnitude/100,.2,12),Enum.EasingStyle.Linear),{CFrame=anchor})
+                        state.tween=TweenService:Create(rp,TweenInfo.new(math.clamp((rp.Position-anchor.Position).Magnitude/(100*state.speedMul),.2,12),Enum.EasingStyle.Linear),{CFrame=anchor})
                         state.tween:Play()
                     end
                     state.assistStatus="Retreating to start; HP "..math.floor(ratio*100).."%"
@@ -204,7 +214,7 @@ local function boot()
             if not state.tween or state.moveTarget~=enemyRoot or not state.moveGoal or (enemyRoot.Position-state.moveGoal).Magnitude>8 then
                 stopMovement();state.moveTarget=enemyRoot;state.moveGoal=enemyRoot.Position
                 local goal=enemyRoot.CFrame*CFrame.new(0,0,3)
-                state.tween=TweenService:Create(rp,TweenInfo.new(math.clamp(distance/120,.15,8),Enum.EasingStyle.Linear),{CFrame=goal})
+                state.tween=TweenService:Create(rp,TweenInfo.new(math.clamp(distance/(120*state.speedMul),.15,8),Enum.EasingStyle.Linear),{CFrame=goal})
                 state.tween:Play()
             end
         else
@@ -219,7 +229,7 @@ local function boot()
                 disableAssist("Stopped: no enemy damage observed. Tool activation is not enough for this combat system.")
                 local anchor=state.recoveryCFrame
                 if anchor and (rp.Position-anchor.Position).Magnitude>8 then
-                    state.tween=TweenService:Create(rp,TweenInfo.new(math.clamp((rp.Position-anchor.Position).Magnitude/100,.2,12),Enum.EasingStyle.Linear),{CFrame=anchor})
+                    state.tween=TweenService:Create(rp,TweenInfo.new(math.clamp((rp.Position-anchor.Position).Magnitude/(100*state.speedMul),.2,12),Enum.EasingStyle.Linear),{CFrame=anchor})
                     state.tween:Play();log("Requested return to recovery position after failed combat")
                 end
                 return
@@ -294,7 +304,7 @@ local function boot()
                 if state.movementPurpose~="quest-area" or not state.tween or state.tween.PlaybackState==Enum.PlaybackState.Completed then
                     stopMovement();state.movementPurpose="quest-area"
                     local distance=(rp.Position-plan.position).Magnitude
-                    state.tween=TweenService:Create(rp,TweenInfo.new(math.clamp(distance/100,.2,45),Enum.EasingStyle.Linear),{CFrame=CFrame.new(plan.position+Vector3.new(0,0,4))})
+                    state.tween=TweenService:Create(rp,TweenInfo.new(math.clamp(distance/(100*state.speedMul),.2,45),Enum.EasingStyle.Linear),{CFrame=CFrame.new(plan.position+Vector3.new(0,0,4))})
                     state.tween:Play()
                 end
                 return
@@ -312,7 +322,7 @@ local function boot()
             if os.clock()-(state.questTravelStartedAt or os.clock())>45 then disableAssist("Quest travel timed out");return end
             if state.movementPurpose~="quest" or not state.tween or state.tween.PlaybackState==Enum.PlaybackState.Completed then
                 stopMovement();state.movementPurpose="quest"
-                state.tween=TweenService:Create(rp,TweenInfo.new(math.clamp(distance/120,.2,35),Enum.EasingStyle.Linear),{CFrame=CFrame.new(plan.position+Vector3.new(0,0,4))})
+                state.tween=TweenService:Create(rp,TweenInfo.new(math.clamp(distance/(120*state.speedMul),.2,35),Enum.EasingStyle.Linear),{CFrame=CFrame.new(plan.position+Vector3.new(0,0,4))})
                 state.tween:Play()
             end
             return
@@ -596,7 +606,7 @@ local function boot()
             if os.clock()-(state.chestStartedAt or os.clock())>30 then stopChest("Chest route stopped: movement timeout");return end
             if state.moveTarget~=part or not state.tween then
                 stopMovement();state.moveTarget=part
-                state.tween=TweenService:Create(rp,TweenInfo.new(math.clamp(distance/100,.2,25),Enum.EasingStyle.Linear),{CFrame=part.CFrame*CFrame.new(0,2,0)})
+                state.tween=TweenService:Create(rp,TweenInfo.new(math.clamp(distance/(100*state.speedMul),.2,25),Enum.EasingStyle.Linear),{CFrame=part.CFrame*CFrame.new(0,2,0)})
                 state.tween:Play()
             end
             chestInfo.Text="Moving to "..part.Name.." · "..math.floor(distance).." studs"
@@ -621,7 +631,7 @@ local function boot()
         stopAll();local rp=root();assert(rp,"Character unavailable")
         local anchor=state.savedRecoveryCFrame or state.recoveryCFrame
         assert(anchor,"Set a recovery position or start a quest first")
-        state.tween=TweenService:Create(rp,TweenInfo.new(math.clamp((rp.Position-anchor.Position).Magnitude/100,.2,35),Enum.EasingStyle.Linear),{CFrame=anchor})
+        state.tween=TweenService:Create(rp,TweenInfo.new(math.clamp((rp.Position-anchor.Position).Magnitude/(100*state.speedMul),.2,35),Enum.EasingStyle.Linear),{CFrame=anchor})
         state.tween:Play();log("Returning to recovery position")
         return true
     end
@@ -827,7 +837,7 @@ local function boot()
                         bStatus.Text="Travelling to "..model.Name.." · "..math.floor(d).." studs"
                         if state.movementPurpose~="boss" or not state.tween or state.tween.PlaybackState==Enum.PlaybackState.Completed then
                             stopMovement();state.movementPurpose="boss"
-                            state.tween=TweenService:Create(rp,TweenInfo.new(math.clamp(d/150,.2,30),Enum.EasingStyle.Linear),{CFrame=CFrame.new(br.Position+Vector3.new(0,25,40))})
+                            state.tween=TweenService:Create(rp,TweenInfo.new(math.clamp(d/(150*state.speedMul),.2,30),Enum.EasingStyle.Linear),{CFrame=CFrame.new(br.Position+Vector3.new(0,25,40))})
                             state.tween:Play()
                         end
                     end
@@ -845,7 +855,7 @@ local function boot()
                         if os.clock()-travelStart>90 then stopBoss("Stopped: could not reach the spawn area in time");return end
                         if state.movementPurpose~="boss" or not state.tween or state.tween.PlaybackState==Enum.PlaybackState.Completed then
                             stopMovement();state.movementPurpose="boss"
-                            state.tween=TweenService:Create(rp,TweenInfo.new(math.clamp(d/150,.2,30),Enum.EasingStyle.Linear),{CFrame=CFrame.new(b.spawn.Position+Vector3.new(0,60,120))})
+                            state.tween=TweenService:Create(rp,TweenInfo.new(math.clamp(d/(150*state.speedMul),.2,30),Enum.EasingStyle.Linear),{CFrame=CFrame.new(b.spawn.Position+Vector3.new(0,60,120))})
                             state.tween:Play()
                         end
                     else
@@ -867,6 +877,9 @@ local function boot()
     local fruitAlerts=card(fruitsPage[2],"Alerts")
     toggle(fruitAlerts,"Spawn notifications","FruitNotify")
     toggle(fruitAlerts,"Fruit ESP","Fruits")
+    local rarityNames={"Common","Uncommon","Rare","Legendary","Mythical"}
+    local minRarityButton
+    minRarityButton=button(fruitAlerts,"Notify from: Common",function() state.fruitMinRarity=(state.fruitMinRarity+1)%5;minRarityButton.Text="Notify from: "..rarityNames[state.fruitMinRarity+1] end)
     label(fruitAlerts,"Detection: Workspace Tool + Handle + Fruit model. Event-driven (ChildAdded/ChildRemoved), no scanning loop.",70,C.muted,11)
     local fruitMove=card(fruitsPage[3],"Movement")
     label(fruitMove,"Moves next to the nearest fruit. Auto collect is off by default and waits while another task controls movement. Nothing is bought, eaten, stored or dropped.",70,C.muted,11)
@@ -885,7 +898,7 @@ local function boot()
     end
     local function refreshFruits()
         local list=worldFruits();local lines={}
-        for i,e in list do if i>8 then break end;table.insert(lines,e.name.." · "..e.dist.." studs") end
+        for i,e in list do if i>8 then break end;local rr=fruitRarity(e.tool);table.insert(lines,e.name.." · "..(rr and rr.Name or "?").." · "..e.dist.." studs") end
         fruitInfo.Text=#list==0 and "No fruit loaded on the map" or (#list.." fruit(s):\n"..table.concat(lines,"\n"))
         local owned={}
         for _,t in tools() do if t:FindFirstChild("EatRemote") then table.insert(owned,t.Name) end end
@@ -900,7 +913,7 @@ local function boot()
         if state.flags.EnemyAssist then disableAssist("Enemy assist stopped for fruit travel") end
         stopMovement();state.movementPurpose="fruit"
         local target=e.tool.Handle.Position
-        state.tween=TweenService:Create(rp,TweenInfo.new(math.clamp(e.dist/150,.2,30),Enum.EasingStyle.Linear),{CFrame=CFrame.new(target+Vector3.new(0,3,0))})
+        state.tween=TweenService:Create(rp,TweenInfo.new(math.clamp(e.dist/(150*state.speedMul),.2,30),Enum.EasingStyle.Linear),{CFrame=CFrame.new(target+Vector3.new(0,3,0))})
         state.tween:Play();log("Moving to "..e.name.." ("..e.dist.." studs)")
     end)
     button(fruitMove,"Refresh list",refreshFruits)
@@ -918,7 +931,7 @@ local function boot()
         local tool=e.tool;local rp=root();if not rp then return false,"Character unavailable" end
         stopMovement();state.movementPurpose="fruitCollect"
         local deadline=os.clock()+math.clamp(e.dist/150,1,30)+10
-        state.tween=TweenService:Create(rp,TweenInfo.new(math.clamp(e.dist/150,.2,30),Enum.EasingStyle.Linear),{CFrame=CFrame.new(tool.Handle.Position+Vector3.new(0,2,0))})
+        state.tween=TweenService:Create(rp,TweenInfo.new(math.clamp(e.dist/(150*state.speedMul),.2,30),Enum.EasingStyle.Linear),{CFrame=CFrame.new(tool.Handle.Position+Vector3.new(0,2,0))})
         state.tween:Play()
         while os.clock()<deadline and state.flags.AutoFruit and not state.dead do
             if tool.Parent~=workspace then stopMovement();if tool.Parent==lp.Backpack or tool.Parent==lp.Character then return true end;return false,"Taken by someone else or despawned" end
@@ -962,9 +975,10 @@ local function boot()
             if v:IsA("Tool") then v:WaitForChild("Handle",3) end
             if isWorldFruit(v) then
                 refreshFruits()
-                if state.flags.FruitNotify then
+                local rr=fruitRarity(v)
+                if state.flags.FruitNotify and ((rr and rr.Value or 0)>=state.fruitMinRarity) then
                     local rp=root();local dist=rp and math.floor((rp.Position-v.Handle.Position).Magnitude) or 0
-                    notify("Fruit spawned",v.Name.." · "..dist.." studs");log("Fruit spawned: "..v.Name)
+                    notify("Fruit spawned",v.Name.." · "..(rr and rr.Name or "?").." · "..dist.." studs");log("Fruit spawned: "..v.Name.." ("..(rr and rr.Name or "?")..")")
                 end
             end
         end)
@@ -972,6 +986,15 @@ local function boot()
     connect(workspace.ChildRemoved,function(v) if v:IsA("Tool") then task.defer(refreshFruits) end end)
     refreshFruits()
     local travel=page("Teleport")
+    local speedCard=card(travel[3],"Travel speed")
+    local speedLabel=label(speedCard,"Speed: 1.0x (normal)",24,C.muted)
+    local speedSteps={1,1.5,2,3};local speedIndex=1
+    local function applySpeed(i) speedIndex=math.clamp(i,1,#speedSteps);state.speedMul=speedSteps[speedIndex];speedLabel.Text=("Speed: %.1fx"):format(state.speedMul)..(state.speedMul>1 and " (faster)" or " (normal)") end
+    state.setSpeed=function(mul) for i,m in speedSteps do if m==mul then applySpeed(i);return end end;applySpeed(1) end
+    button(speedCard,"Faster",function() applySpeed(speedIndex+1) end)
+    button(speedCard,"Slower",function() applySpeed(speedIndex-1) end)
+    button(speedCard,"Reset to 1.0x",function() applySpeed(1) end)
+    label(speedCard,"Scales every movement the script makes: islands, NPCs, boss spawns, fruits, enemy approach. The server may reject very fast movement; if a task reports movement not progressing, lower it.",120,C.muted,11)
     local islands=card(travel[1],"Loaded map locations")
     local travelStatus=card(travel[2],"Travel status")
     label(travelStatus,"Local movement requests only. The game server may reject movement. No server bypass is included.",94,C.muted)
@@ -1009,7 +1032,7 @@ local function boot()
                     if state.flags.AutoChest then stopChest("Chest route stopped for manual travel") end
                     if state.flags.EnemyAssist then disableAssist("Enemy assist stopped for manual travel") end
                     stopMovement();local distance=(rp.Position-pivot.Position).Magnitude
-                    state.tween=TweenService:Create(rp,TweenInfo.new(math.clamp(distance/180,.2,25),Enum.EasingStyle.Linear),{CFrame=pivot+CFrame.new(0,8,0).Position})
+                    state.tween=TweenService:Create(rp,TweenInfo.new(math.clamp(distance/(180*state.speedMul),.2,25),Enum.EasingStyle.Linear),{CFrame=pivot+CFrame.new(0,8,0).Position})
                     state.tween:Play();log("Local movement requested: "..location.Name)
                 end)
             end
@@ -1028,7 +1051,7 @@ local function boot()
                     if state.flags.AutoChest then stopChest("Chest route stopped for NPC travel") end
                     if state.flags.EnemyAssist then disableAssist("Enemy assist stopped for NPC travel") end
                     stopMovement();local pivot=npc:GetPivot();local distance=(rp.Position-pivot.Position).Magnitude
-                    state.tween=TweenService:Create(rp,TweenInfo.new(math.clamp(distance/120,.2,25),Enum.EasingStyle.Linear),{CFrame=pivot*CFrame.new(0,0,5)})
+                    state.tween=TweenService:Create(rp,TweenInfo.new(math.clamp(distance/(120*state.speedMul),.2,25),Enum.EasingStyle.Linear),{CFrame=pivot*CFrame.new(0,0,5)})
                     state.tween:Play();log("Moving to NPC: "..npc.Name..". Interact using the game's own prompt.")
                 end);destination.Name="NPCDestination"
             end
@@ -1040,7 +1063,7 @@ local function boot()
     local configPath="TenshiFruitsV2-settings.json"
     button(config,"Save settings",function()
         assert(type(writefile)=="function","File saving unavailable in this runtime")
-        writefile(configPath,Http:JSONEncode({version=2,fov=state.fov,toolName=state.toolName,targetName=state.targetName,statKey=state.statKey,masteryTarget=state.masteryTarget,bossKillsTarget=state.bossKillsTarget}));log("Saved preferences; automation is never auto-enabled")
+        writefile(configPath,Http:JSONEncode({version=2,fov=state.fov,toolName=state.toolName,targetName=state.targetName,statKey=state.statKey,masteryTarget=state.masteryTarget,bossKillsTarget=state.bossKillsTarget,speedMul=state.speedMul}));log("Saved preferences; automation is never auto-enabled")
     end)
     button(config,"Load settings",function()
         assert(type(readfile)=="function","File reading unavailable in this runtime")
@@ -1054,8 +1077,11 @@ local function boot()
         if type(data.statKey)=="string" and table.find({"Melee","Defense","Sword","Gun","Demon Fruit"},data.statKey) then state.statKey=data.statKey;statLabel.Text="Selected: "..state.statKey end
         if type(data.masteryTarget)=="number" and data.masteryTarget==data.masteryTarget then state.masteryTarget=math.clamp(math.floor(data.masteryTarget),1,600);if state.refreshMastery then state.refreshMastery() end end
         if type(data.bossKillsTarget)=="number" and data.bossKillsTarget==data.bossKillsTarget then state.bossKillsTarget=math.clamp(math.floor(data.bossKillsTarget),1,20);if state.refreshBoss then state.refreshBoss() end end
+        if type(data.speedMul)=="number" and state.setSpeed then state.setSpeed(data.speedMul) end
         log("Loaded preferences; automation is stopped")
     end)
+    local versionCard=card(settings[2],"Version "..VERSION)
+    label(versionCard,CHANGES,130,C.muted,11)
     local interface=card(settings[2],"Interface")
     label(interface,"RightShift: show/hide\nDrag the title bar to move.\nClose restores client changes.",90,C.muted)
     local sessionCard=card(settings[2],"Session results")
@@ -1095,7 +1121,7 @@ local function boot()
                 add(object:IsA("BasePart") and object or object:FindFirstChildWhichIsA("BasePart",true),object.Name,group.color)
             end end end
         end
-        if state.flags.Fruits then for _,v in workspace:GetChildren() do if isWorldFruit(v) then add(v:FindFirstChild("Handle"),v.Name,Color3.fromRGB(190,245,140)) end end end
+        if state.flags.Fruits then for _,v in workspace:GetChildren() do if isWorldFruit(v) then add(v:FindFirstChild("Handle"),v.Name..(fruitRarity(v) and (" · "..fruitRarity(v).Name) or ""),Color3.fromRGB(190,245,140)) end end end
         for part,bill in state.esp do if not wanted[part] or not part.Parent then bill:Destroy();state.esp[part]=nil end end
     end
     local elapsed=0
@@ -1190,7 +1216,7 @@ local function boot()
         requestSea=requestSea,
         report=snapshot,
     }
-    show("General");log("V2.4 ready. CombatController and First Sea leveling are connected; higher-sea events require an eligible account.")
+    show("General");log("Tenshi V"..VERSION.." ready. CombatController and First Sea leveling are connected; higher-sea events require an eligible account.")
 end
 local ok,err=xpcall(boot,function(message) return debug.traceback(tostring(message),2) end)
 if not ok then
