@@ -1,8 +1,8 @@
 -- Tenshi Fruits V3 (versioned: see VERSION below): standalone client tools and runtime diagnostics.
 -- Gameplay automation is intentionally not claimed without verified integration.
 local function boot()
-    local VERSION="3.7"
-    local CHANGES="3.7  travel speed control, fruit rarity\n3.6  fruit skill unlock levels\n3.5  saved mastery/boss targets\n3.4  auto collect fruit, tidier UI\n3.3  boss farming\n3.2  mastery\n3.1  fruits page"
+    local VERSION="3.8"
+    local CHANGES="3.8  floating launcher icon, mobile layout, anti-AFK\n3.7  travel speed control, fruit rarity\n3.6  fruit skill unlock levels\n3.5  saved mastery/boss targets\n3.4  auto collect fruit, tidier UI\n3.3  boss farming\n3.2  mastery\n3.1  fruits page"
     if not game:IsLoaded() then game.Loaded:Wait() end
     local Players=game:GetService("Players")
     local RunService=game:GetService("RunService")
@@ -32,7 +32,10 @@ local function boot()
     end
     local function corner(object,r) instance("UICorner",{CornerRadius=UDim.new(0,r or 7)},object) end
     local function border(object,color) instance("UIStroke",{Color=color or Color3.fromRGB(54,54,60),Thickness=1},object) end
-    local C={bg=Color3.fromRGB(15,15,18),panel=Color3.fromRGB(25,25,29),row=Color3.fromRGB(31,31,36),text=Color3.fromRGB(232,232,237),muted=Color3.fromRGB(155,155,167),accent=Color3.fromRGB(180,151,238)}
+    local C={bg=Color3.fromRGB(15,15,18),panel=Color3.fromRGB(25,25,29),row=Color3.fromRGB(31,31,36),text=Color3.fromRGB(232,232,237),muted=Color3.fromRGB(155,155,167),accent=Color3.fromRGB(180,151,238),gold=Color3.fromRGB(226,188,96)}
+    local isTouch=UIS.TouchEnabled
+    local launcher
+    state.launchSize=isTouch and 56 or 46
     local gui=instance("ScreenGui",{Name="TenshiFruitsV2",ResetOnSpawn=false,IgnoreGuiInset=true,DisplayOrder=90,ZIndexBehavior=Enum.ZIndexBehavior.Sibling})
     state.gui=gui
     local candidates={}
@@ -54,34 +57,37 @@ local function boot()
     local function label(parent,text,height,color,size)
         return instance("TextLabel",{BackgroundTransparency=1,Text=text,TextColor3=color or C.text,Font=Enum.Font.Code,TextSize=size or 12,TextXAlignment=Enum.TextXAlignment.Left,TextYAlignment=Enum.TextYAlignment.Center,TextWrapped=true,AutomaticSize=Enum.AutomaticSize.Y,Size=UDim2.new(1,0,0,math.min(height or 28,28))},parent)
     end
-    local title=label(bar,"TENSHI FRUITS\nClient tools · v"..VERSION,40,C.text,12);title.Position=UDim2.fromOffset(12,4);title.Size=UDim2.fromOffset(160,40)
-    local tabs=instance("Frame",{BackgroundTransparency=1,Position=UDim2.fromOffset(178,9),Size=UDim2.new(1,-224,0,30)},bar)
+    local title=label(bar,"<font color=\"rgb(226,188,96)\"><b>TENSHI FRUITS</b></font>\n<font color=\"rgb(155,155,167)\">v"..VERSION.." · client tools</font>",40,C.text,12);title.RichText=true;title.Position=UDim2.fromOffset(12,4);title.Size=UDim2.fromOffset(160,40)
+    instance("Frame",{Position=UDim2.new(0,0,1,-2),Size=UDim2.new(1,0,0,2),BackgroundColor3=C.accent,BorderSizePixel=0},bar)
+    local tabs=instance("ScrollingFrame",{BackgroundTransparency=1,BorderSizePixel=0,Position=UDim2.fromOffset(178,8),Size=UDim2.new(1,-262,0,32),CanvasSize=UDim2.new(),AutomaticCanvasSize=Enum.AutomaticSize.X,ScrollBarThickness=0,ScrollingDirection=Enum.ScrollingDirection.X},bar)
     instance("UIListLayout",{FillDirection=Enum.FillDirection.Horizontal,Padding=UDim.new(0,5)},tabs)
     local function button(parent,text,callback)
-        local b=instance("TextButton",{Text=text,TextColor3=C.text,Font=Enum.Font.Code,TextSize=12,BackgroundColor3=C.row,BorderSizePixel=0,AutoButtonColor=true,Size=UDim2.new(1,0,0,31)},parent)
+        local b=instance("TextButton",{Text=text,TextColor3=C.text,Font=Enum.Font.Code,TextSize=12,BackgroundColor3=C.row,BorderSizePixel=0,AutoButtonColor=true,Size=UDim2.new(1,0,0,isTouch and 40 or 31)},parent)
         corner(b,5);border(b)
         local base=C.row
         connect(b.MouseEnter,function() if b.BackgroundColor3==base then TweenService:Create(b,TweenInfo.new(.15),{BackgroundColor3=Color3.fromRGB(42,40,52)}):Play() end end)
-        connect(b.MouseLeave,function() if b.BackgroundColor3~=Color3.fromRGB(225,225,230) then TweenService:Create(b,TweenInfo.new(.15),{BackgroundColor3=base}):Play() end end)
+        connect(b.MouseLeave,function() if b.BackgroundColor3~=C.accent then TweenService:Create(b,TweenInfo.new(.15),{BackgroundColor3=base}):Play() end end)
         connect(b.Activated,function() local success,err=pcall(callback);if not success then log(err) end end);return b
     end
     local status=label(main,"Ready · gameplay integration not verified",24,C.muted,11);status.Position=UDim2.new(0,14,1,-29);status.Size=UDim2.new(1,-28,0,24)
     local body=instance("Frame",{BackgroundTransparency=1,Position=UDim2.fromOffset(12,59),Size=UDim2.new(1,-24,1,-96)},main)
-    local pages={};local pageButtons={};local active
+    local pages={};local pageButtons={};local active;local pageList={}
     local function show(name)
-        for n,p in pages do p.Visible=n==name;TweenService:Create(pageButtons[n],TweenInfo.new(.18,Enum.EasingStyle.Quad),{BackgroundColor3=n==name and Color3.fromRGB(225,225,230) or C.row,TextColor3=n==name and C.bg or C.text}):Play();if n==name then p.CanvasPosition=Vector2.zero end end
+        for n,p in pages do p.Visible=n==name;TweenService:Create(pageButtons[n],TweenInfo.new(.18,Enum.EasingStyle.Quad),{BackgroundColor3=n==name and C.accent or C.row,TextColor3=n==name and C.bg or C.text}):Play();if n==name then p.CanvasPosition=Vector2.zero end end
         active=name
     end
     local function page(name)
         local p=instance("ScrollingFrame",{BackgroundTransparency=1,BorderSizePixel=0,Size=UDim2.fromScale(1,1),CanvasSize=UDim2.new(),AutomaticCanvasSize=Enum.AutomaticSize.Y,ScrollBarThickness=4,ScrollBarImageColor3=C.muted,Visible=false},body)
         instance("UIListLayout",{FillDirection=Enum.FillDirection.Horizontal,Padding=UDim.new(0,10),SortOrder=Enum.SortOrder.LayoutOrder},p)
         pages[name]=p
-        local b=button(tabs,name,function() show(name) end);b.Size=UDim2.fromOffset(72,30);pageButtons[name]=b
+        local layout=p:FindFirstChildOfClass("UIListLayout")
+        local b=button(tabs,name,function() show(name) end);b.Size=UDim2.fromOffset(72,32);pageButtons[name]=b
         local cols={}
         for i=1,3 do
             local col=instance("Frame",{Size=UDim2.new(1/3,-9,0,0),AutomaticSize=Enum.AutomaticSize.Y,BackgroundTransparency=1,LayoutOrder=i},p)
             instance("UIListLayout",{Padding=UDim.new(0,10),SortOrder=Enum.SortOrder.LayoutOrder},col);cols[i]=col
         end
+        table.insert(pageList,{layout=layout,cols=cols})
         return cols
     end
     local function card(col,name)
@@ -1083,7 +1089,11 @@ local function boot()
     local versionCard=card(settings[2],"Version "..VERSION)
     label(versionCard,CHANGES,130,C.muted,11)
     local interface=card(settings[2],"Interface")
-    label(interface,"RightShift: show/hide\nDrag the title bar to move.\nClose restores client changes.",90,C.muted)
+    label(interface,"Tap the T icon (drag it anywhere) or RightShift to show/hide.\nDrag the title bar to move.\nClose restores client changes.",90,C.muted)
+    local sizeNames={"Small","Medium","Large"};local sizeValues={38,state.launchSize,68}
+    button(interface,"Icon size",function() state.launchStep=(state.launchStep or 2)%3+1;state.launchSize=sizeValues[state.launchStep];launcher.Size=UDim2.fromOffset(state.launchSize,state.launchSize);log("Icon size: "..sizeNames[state.launchStep]) end)
+    button(interface,"Reset icon position",function() launcher.Position=UDim2.new(0,14,.5,-state.launchSize/2);log("Icon position reset") end)
+    local afkButton;afkButton=toggle(interface,"Anti-AFK","AntiAFK",function(on) state.setAntiAfk(on);log(on and "Anti-AFK on: idle kick prevented while this is on" or "Anti-AFK off") end)
     local sessionCard=card(settings[2],"Session results")
     local sessionInfo=label(sessionCard,"Waiting for data",150,C.muted,11)
     label(sessionCard,"Observed damage/defeats can include other players. Chest removal alone does not prove a reward.",95,C.muted,11)
@@ -1132,8 +1142,17 @@ local function boot()
             local cam=workspace.CurrentCamera
             if cam then
                 local viewport=cam.ViewportSize
-                scale.Scale=math.max(.1,math.min(1,(viewport.X-24)/840,(viewport.Y-24)/600))
-                local halfWidth=840*scale.Scale/2;local halfHeight=600*scale.Scale/2
+                local width=math.max(300,math.min(840,viewport.X-16));local height=math.max(240,math.min(600,viewport.Y-16))
+                if state.winW~=width or state.winH~=height then state.winW=width;state.winH=height;main.Size=UDim2.fromOffset(width,height) end
+                local compact=width<700
+                if state.compact~=compact then
+                    state.compact=compact
+                    for _,entry in pageList do
+                        entry.layout.FillDirection=compact and Enum.FillDirection.Vertical or Enum.FillDirection.Horizontal
+                        for _,col in entry.cols do col.Size=compact and UDim2.new(1,-8,0,0) or UDim2.new(1/3,-9,0,0) end
+                    end
+                end
+                local halfWidth=width/2;local halfHeight=height/2
                 local x=main.Position.X.Scale*viewport.X+main.Position.X.Offset
                 local y=main.Position.Y.Scale*viewport.Y+main.Position.Y.Offset
                 local boundX=math.max(halfWidth+12,viewport.X-halfWidth-12)
@@ -1156,7 +1175,7 @@ local function boot()
                 if number then sessionStart[key]=sessionStart[key] or number;table.insert(lines,key..": "..number.." (change "..(number-sessionStart[key])..")") end
             end end
             sessionInfo.Text=table.concat(lines,"\n")
-            if os.clock()-(state.lastEspUpdate or 0)>=.5 then state.lastEspUpdate=os.clock();espUpdate() end;status.Text="Client tools · "..#Players:GetPlayers().." players · "..active.." · RightShift to hide"
+            if os.clock()-(state.lastEspUpdate or 0)>=.5 then state.lastEspUpdate=os.clock();espUpdate() end;status.Text="Client tools · "..#Players:GetPlayers().." players · "..active..(isTouch and " · tap T to hide" or " · RightShift or T to hide")
         end)
         if not success then
             stopMovement();state.flags.EnemyAssist=false;state.flags.AutoQuest=false;state.flags.AutoChest=false
@@ -1164,17 +1183,52 @@ local function boot()
             if state.lastError~=tostring(err) then state.lastError=tostring(err);log(err) end;pcall(function()status.Text="Error — open General / Diagnostics"end) end
     end)
     local dragging=false;local dragStart;local startPosition
-    connect(title.InputBegan,function(input) if input.UserInputType==Enum.UserInputType.MouseButton1 or input.UserInputType==Enum.UserInputType.Touch then dragging=true;dragStart=input.Position;startPosition=main.Position end end)
+    connect(bar.InputBegan,function(input) if input.UserInputType==Enum.UserInputType.MouseButton1 or input.UserInputType==Enum.UserInputType.Touch then dragging=true;dragStart=input.Position;startPosition=main.Position end end)
     connect(UIS.InputEnded,function(input) if input.UserInputType==Enum.UserInputType.MouseButton1 or input.UserInputType==Enum.UserInputType.Touch then dragging=false end end)
     connect(UIS.InputChanged,function(input) if dragging and (input.UserInputType==Enum.UserInputType.MouseMovement or input.UserInputType==Enum.UserInputType.Touch) then local d=input.Position-dragStart;main.Position=UDim2.new(startPosition.X.Scale,startPosition.X.Offset+d.X,startPosition.Y.Scale,startPosition.Y.Offset+d.Y) end end)
-    connect(UIS.InputBegan,function(input,processed) if not processed and input.KeyCode==Enum.KeyCode.RightShift then main.Visible=not main.Visible end end)
+    local function setOpen(open)
+        main.Visible=open
+        if launcher then launcher.TextColor3=open and C.gold or C.muted;launcher.UIStroke.Color=open and C.accent or Color3.fromRGB(70,70,78) end
+    end
+    state.toggleUI=function() setOpen(not main.Visible) end
+    connect(UIS.InputBegan,function(input,processed) if not processed and input.KeyCode==Enum.KeyCode.RightShift then state.toggleUI() end end)
+    launcher=instance("TextButton",{Text="T",Font=Enum.Font.GothamBold,TextSize=22,TextColor3=C.gold,BackgroundColor3=C.panel,BackgroundTransparency=.05,AutoButtonColor=false,BorderSizePixel=0,ZIndex=50,Size=UDim2.fromOffset(state.launchSize,state.launchSize),Position=UDim2.new(0,14,.5,-state.launchSize/2)},gui)
+    corner(launcher,100);instance("UIStroke",{Color=C.accent,Thickness=2},launcher)
+    local lDrag,lStart,lOrigin,lMoved
+    connect(launcher.InputBegan,function(input)
+        if input.UserInputType==Enum.UserInputType.MouseButton1 or input.UserInputType==Enum.UserInputType.Touch then lDrag=input;lStart=input.Position;lOrigin=launcher.AbsolutePosition;lMoved=false end
+    end)
+    connect(UIS.InputChanged,function(input)
+        if not lDrag or not (input==lDrag or input.UserInputType==Enum.UserInputType.MouseMovement) then return end
+        local d=input.Position-lStart
+        if d.Magnitude>8 then lMoved=true end
+        if lMoved then
+            local cam=workspace.CurrentCamera;local v=cam and cam.ViewportSize or Vector2.new(800,600);local s=state.launchSize
+            launcher.Position=UDim2.fromOffset(math.clamp(lOrigin.X+d.X,4,math.max(4,v.X-s-4)),math.clamp(lOrigin.Y+d.Y,4,math.max(4,v.Y-s-4)))
+        end
+    end)
+    connect(UIS.InputEnded,function(input)
+        if lDrag and (input==lDrag or input.UserInputType==Enum.UserInputType.MouseButton1) then lDrag=nil;if not lMoved then state.toggleUI() end end
+    end)
+    setOpen(true)
+    local afkConn
+    function state.setAntiAfk(on)
+        if afkConn then afkConn:Disconnect();afkConn=nil end
+        state.flags.AntiAFK=on
+        if on then afkConn=lp.Idled:Connect(function()
+            local ok,vu=pcall(function() return game:GetService("VirtualUser") end)
+            if ok then pcall(function() vu:CaptureController();vu:ClickButton2(Vector2.new()) end) end
+        end) end
+    end
+    table.insert(state.connections,{Disconnect=function() if afkConn then afkConn:Disconnect() end end})
     function state.destroy()
         if state.dead then return end;state.dead=true
         for _,c in state.connections do c:Disconnect() end;table.clear(state.connections)
         stopAll();gui:Destroy()
         if env.__TenshiFruitsV2==state then env.__TenshiFruitsV2=nil end
     end
-    local close=button(bar,"×",state.destroy);close.Size=UDim2.fromOffset(28,28);close.Position=UDim2.new(1,-36,0,10)
+    local close=button(bar,"×",state.destroy);close.Size=UDim2.fromOffset(32,32);close.Position=UDim2.new(1,-40,0,8)
+    local hide=button(bar,"–",function() setOpen(false) end);hide.Size=UDim2.fromOffset(32,32);hide.Position=UDim2.new(1,-76,0,8)
     connect(gui.Destroying,function() if not state.dead then state.destroy() end end)
     state.api={
         stop=stopAll,
