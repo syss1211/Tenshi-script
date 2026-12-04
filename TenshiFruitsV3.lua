@@ -1,8 +1,8 @@
 -- Tenshi Fruits V3 (versioned: see VERSION below): standalone client tools and runtime diagnostics.
 -- Gameplay automation is intentionally not claimed without verified integration.
 local function boot()
-    local VERSION="3.8"
-    local CHANGES="3.8  floating launcher icon, mobile layout, anti-AFK\n3.7  travel speed control, fruit rarity\n3.6  fruit skill unlock levels\n3.5  saved mastery/boss targets\n3.4  auto collect fruit, tidier UI\n3.3  boss farming\n3.2  mastery\n3.1  fruits page"
+    local VERSION="3.9"
+    local CHANGES="3.9  x hides to icon, unload in Settings, tab fixes\n3.8  floating launcher icon, mobile layout, anti-AFK\n3.7  travel speed control, fruit rarity\n3.6  fruit skill unlock levels\n3.5  saved mastery/boss targets\n3.4  auto collect fruit, tidier UI\n3.3  boss farming\n3.2  mastery\n3.1  fruits page"
     if not game:IsLoaded() then game.Loaded:Wait() end
     local Players=game:GetService("Players")
     local RunService=game:GetService("RunService")
@@ -65,15 +65,15 @@ local function boot()
         local b=instance("TextButton",{Text=text,TextColor3=C.text,Font=Enum.Font.Code,TextSize=12,BackgroundColor3=C.row,BorderSizePixel=0,AutoButtonColor=true,Size=UDim2.new(1,0,0,isTouch and 40 or 31)},parent)
         corner(b,5);border(b)
         local base=C.row
-        connect(b.MouseEnter,function() if b.BackgroundColor3==base then TweenService:Create(b,TweenInfo.new(.15),{BackgroundColor3=Color3.fromRGB(42,40,52)}):Play() end end)
-        connect(b.MouseLeave,function() if b.BackgroundColor3~=C.accent then TweenService:Create(b,TweenInfo.new(.15),{BackgroundColor3=base}):Play() end end)
+        connect(b.MouseEnter,function() if not b:GetAttribute("on") then TweenService:Create(b,TweenInfo.new(.15),{BackgroundColor3=Color3.fromRGB(42,40,52)}):Play() end end)
+        connect(b.MouseLeave,function() if not b:GetAttribute("on") then TweenService:Create(b,TweenInfo.new(.15),{BackgroundColor3=base}):Play() end end)
         connect(b.Activated,function() local success,err=pcall(callback);if not success then log(err) end end);return b
     end
     local status=label(main,"Ready · gameplay integration not verified",24,C.muted,11);status.Position=UDim2.new(0,14,1,-29);status.Size=UDim2.new(1,-28,0,24)
     local body=instance("Frame",{BackgroundTransparency=1,Position=UDim2.fromOffset(12,59),Size=UDim2.new(1,-24,1,-96)},main)
     local pages={};local pageButtons={};local active;local pageList={}
     local function show(name)
-        for n,p in pages do p.Visible=n==name;TweenService:Create(pageButtons[n],TweenInfo.new(.18,Enum.EasingStyle.Quad),{BackgroundColor3=n==name and C.accent or C.row,TextColor3=n==name and C.bg or C.text}):Play();if n==name then p.CanvasPosition=Vector2.zero end end
+        for n,p in pages do p.Visible=n==name;pageButtons[n]:SetAttribute("on",n==name);TweenService:Create(pageButtons[n],TweenInfo.new(.18,Enum.EasingStyle.Quad),{BackgroundColor3=n==name and C.accent or C.row,TextColor3=n==name and C.bg or C.text}):Play();if n==name then p.CanvasPosition=Vector2.zero end end
         active=name
     end
     local function page(name)
@@ -81,7 +81,7 @@ local function boot()
         instance("UIListLayout",{FillDirection=Enum.FillDirection.Horizontal,Padding=UDim.new(0,10),SortOrder=Enum.SortOrder.LayoutOrder},p)
         pages[name]=p
         local layout=p:FindFirstChildOfClass("UIListLayout")
-        local b=button(tabs,name,function() show(name) end);b.Size=UDim2.fromOffset(72,32);pageButtons[name]=b
+        local b=button(tabs,name,function() show(name) end);b.AutomaticSize=Enum.AutomaticSize.X;b.Size=UDim2.fromOffset(0,32);instance("UIPadding",{PaddingLeft=UDim.new(0,14),PaddingRight=UDim.new(0,14)},b);pageButtons[name]=b
         local cols={}
         for i=1,3 do
             local col=instance("Frame",{Size=UDim2.new(1/3,-9,0,0),AutomaticSize=Enum.AutomaticSize.Y,BackgroundTransparency=1,LayoutOrder=i},p)
@@ -1092,7 +1092,8 @@ local function boot()
     label(interface,"Tap the T icon (drag it anywhere) or RightShift to show/hide.\nDrag the title bar to move.\nClose restores client changes.",90,C.muted)
     local sizeNames={"Small","Medium","Large"};local sizeValues={38,state.launchSize,68}
     button(interface,"Icon size",function() state.launchStep=(state.launchStep or 2)%3+1;state.launchSize=sizeValues[state.launchStep];launcher.Size=UDim2.fromOffset(state.launchSize,state.launchSize);log("Icon size: "..sizeNames[state.launchStep]) end)
-    button(interface,"Reset icon position",function() launcher.Position=UDim2.new(0,14,.5,-state.launchSize/2);log("Icon position reset") end)
+    button(interface,"Unload Tenshi completely",function() state.destroy() end).TextColor3=Color3.fromRGB(235,120,120)
+    button(interface,"Reset icon position",function() launcher.Position=UDim2.new(1,-state.launchSize-16,.35,0);log("Icon position reset") end)
     local afkButton;afkButton=toggle(interface,"Anti-AFK","AntiAFK",function(on) state.setAntiAfk(on);log(on and "Anti-AFK on: idle kick prevented while this is on" or "Anti-AFK off") end)
     local sessionCard=card(settings[2],"Session results")
     local sessionInfo=label(sessionCard,"Waiting for data",150,C.muted,11)
@@ -1192,7 +1193,7 @@ local function boot()
     end
     state.toggleUI=function() setOpen(not main.Visible) end
     connect(UIS.InputBegan,function(input,processed) if not processed and input.KeyCode==Enum.KeyCode.RightShift then state.toggleUI() end end)
-    launcher=instance("TextButton",{Text="T",Font=Enum.Font.GothamBold,TextSize=22,TextColor3=C.gold,BackgroundColor3=C.panel,BackgroundTransparency=.05,AutoButtonColor=false,BorderSizePixel=0,ZIndex=50,Size=UDim2.fromOffset(state.launchSize,state.launchSize),Position=UDim2.new(0,14,.5,-state.launchSize/2)},gui)
+    launcher=instance("TextButton",{Text="T",Font=Enum.Font.GothamBold,TextSize=22,TextColor3=C.gold,BackgroundColor3=C.panel,BackgroundTransparency=.05,AutoButtonColor=false,BorderSizePixel=0,ZIndex=50,Size=UDim2.fromOffset(state.launchSize,state.launchSize),Position=UDim2.new(1,-state.launchSize-16,.35,0)},gui)
     corner(launcher,100);instance("UIStroke",{Color=C.accent,Thickness=2},launcher)
     local lDrag,lStart,lOrigin,lMoved
     connect(launcher.InputBegan,function(input)
@@ -1227,7 +1228,7 @@ local function boot()
         stopAll();gui:Destroy()
         if env.__TenshiFruitsV2==state then env.__TenshiFruitsV2=nil end
     end
-    local close=button(bar,"×",state.destroy);close.Size=UDim2.fromOffset(32,32);close.Position=UDim2.new(1,-40,0,8)
+    local close=button(bar,"×",function() setOpen(false) end);close.Size=UDim2.fromOffset(32,32);close.Position=UDim2.new(1,-40,0,8)
     local hide=button(bar,"–",function() setOpen(false) end);hide.Size=UDim2.fromOffset(32,32);hide.Position=UDim2.new(1,-76,0,8)
     connect(gui.Destroying,function() if not state.dead then state.destroy() end end)
     state.api={
