@@ -12,7 +12,7 @@ local function boot()
     assert(lp,"Run in a Roblox client")
     local env=getgenv and getgenv() or _G
     if env.__TenshiFruitsV2 then pcall(env.__TenshiFruitsV2.destroy) end
-    local state={dead=false,connections={},esp={},visual={},tween=nil,logs={},flags={Players=false,Enemies=false,Fruits=false,NPCs=false,Fullbright=false,NoFog=false,FOV=false,AutoEquip=false,EnemyAssist=false},fov=80,toolIndex=1}
+    local state={dead=false,connections={},esp={},visual={},tween=nil,logs={},flags={Players=false,Enemies=false,Fruits=false,NPCs=false,Chests=false,Fullbright=false,NoFog=false,FOV=false,AutoEquip=false,EnemyAssist=false},fov=80,toolIndex=1}
     env.__TenshiFruitsV2=state
     local function connect(signal,fn)
         local c=signal:Connect(fn);table.insert(state.connections,c);return c
@@ -51,7 +51,7 @@ local function boot()
     local function label(parent,text,height,color,size)
         return instance("TextLabel",{BackgroundTransparency=1,Text=text,TextColor3=color or C.text,Font=Enum.Font.Code,TextSize=size or 12,TextXAlignment=Enum.TextXAlignment.Left,TextYAlignment=Enum.TextYAlignment.Center,TextWrapped=true,Size=UDim2.new(1,0,0,height or 28)},parent)
     end
-    local title=label(bar,"TENSHI FRUITS\nClient tools · v2.1",40,C.text,12);title.Position=UDim2.fromOffset(12,4);title.Size=UDim2.fromOffset(160,40)
+    local title=label(bar,"TENSHI FRUITS\nClient tools · v2.2",40,C.text,12);title.Position=UDim2.fromOffset(12,4);title.Size=UDim2.fromOffset(160,40)
     local tabs=instance("Frame",{BackgroundTransparency=1,Position=UDim2.fromOffset(178,9),Size=UDim2.new(1,-224,0,30)},bar)
     instance("UIListLayout",{FillDirection=Enum.FillDirection.Horizontal,Padding=UDim.new(0,5)},tabs)
     local function button(parent,text,callback)
@@ -117,7 +117,7 @@ local function boot()
     local function nearestEnemy(folder,position,name)
         local best,bestRoot,bestHumanoid,bestDistance=nil,nil,nil,800
         if folder then for _,enemy in folder:GetChildren() do
-            if enemy:IsA("Model") and enemy.Name==name then
+            if enemy:IsA("Model") and (name=="Any loaded enemy" or enemy.Name==name) then
                 local humanoid=enemy:FindFirstChildOfClass("Humanoid")
                 local enemyRoot=enemy:FindFirstChild("HumanoidRootPart")
                 if humanoid and humanoid.Health>0 and enemyRoot and enemyRoot:IsA("BasePart") then
@@ -190,7 +190,7 @@ local function boot()
             local entries={};for _,child in container:GetChildren() do table.insert(entries,{name=child.Name,class=child.ClassName}) end
             result.roots[container.Name]=entries
         end
-        for _,name in {"Enemies","Map","NPCs","Boats"} do
+        for _,name in {"Enemies","Map","NPCs","Boats","ChestModels","SeaBeasts","SeaEvents"} do
             local f=workspace:FindFirstChild(name);local items={}
             if f then local children=f:GetChildren();for i=1,math.min(#children,40) do table.insert(items,{name=children[i].Name,class=children[i].ClassName}) end end
             result.containers[name]=items
@@ -199,6 +199,18 @@ local function boot()
         if remotes then local list={};for _,v in remotes:GetChildren() do table.insert(list,{name=v.Name,class=v.ClassName}) end;result.containers.Remotes=list end
         local data=lp:FindFirstChild("Data")
         if data then for _,v in data:GetChildren() do if v:IsA("ValueBase") then result.playerData[v.Name]=tostring(v.Value) end end end
+        result.tools={}
+        for _,tool in tools() do table.insert(result.tools,{name=tool.Name,tooltip=tool.ToolTip}) end
+        result.questUI={}
+        local pg=lp:FindFirstChild("PlayerGui");local mainUI=pg and pg:FindFirstChild("Main");local quest=mainUI and mainUI:FindFirstChild("Quest")
+        if quest then
+            result.questVisible=quest.Visible
+            for _,item in quest:GetDescendants() do
+                if item:IsA("TextLabel") or item:IsA("TextButton") then
+                    if #result.questUI<30 then table.insert(result.questUI,{name=item.Name,text=item.Text}) end
+                end
+            end
+        end
         return Http:JSONEncode(result)
     end
     local diagnostics=card(general[3],"Diagnostics")
@@ -208,6 +220,7 @@ local function boot()
     local at=card(automatic[1],"Tool management");toggle(at,"Auto equip selected","AutoEquip")
     local assist=card(automatic[2],"Nearest enemy assist")
     local selectedLabel=label(assist,"Target: Bandit",30,C.muted)
+    button(assist,"Target nearest (any)",function() state.targetName="Any loaded enemy";state.assistTarget=nil;stopMovement();selectedLabel.Text="Target: nearest loaded enemy" end)
     button(assist,"Select next enemy",function()
         local names=enemyNames();if #names==0 then log("No loaded enemies found");return end
         local index=table.find(names,state.targetName) or 0;state.targetName=names[index%#names+1]
@@ -222,6 +235,14 @@ local function boot()
     end)
     local assistInfo=label(assist,"Stopped",75,C.muted,11)
     label(assist,"Select a melee/sword tool. Stops after 12s without damage or movement progress. Pauses below 25% health.",106,C.muted,11)
+    local features=card(automatic[1],"Advanced progression")
+    label(features,"Aura / Ken / Race abilities: not connected. Your report contains remote names, not their required arguments.",108,C.muted,11)
+    local worlds=card(automatic[1],"Worlds & races")
+    label(worlds,"Auto Second / Third Sea, Race V2 / V3 / V4 and Gear: not connected. These require quest progress and tested game-specific actions.",120,C.muted,11)
+    local bosses=card(automatic[3],"Bosses & events")
+    label(bosses,"Cake Prince, Dragon Hunter, Factory, pirate raids, Rip Indra and Leviathan: not connected. Loaded enemies can be selected in Enemy assist.",130,C.muted,11)
+    local sea=card(automatic[3],"Sea & materials")
+    label(sea,"Sea Beast, Terror Shark, boats, swords and material quests: not connected. No purchases or remote calls are made by these status cards.",120,C.muted,11)
     local pending=card(automatic[2],"Game integration")
     label(pending,"Your report confirms Enemies, NPCs and map locations. Remote argument contracts are still unknown; automatic quests and raids remain unavailable.",100,C.muted)
     button(pending,"Inspect game data",function() log("Use Copy game report. It lists instance names only; it does not invoke game remotes.");show("General") end)
@@ -238,7 +259,7 @@ local function boot()
     button(controls,"Stop all / Restore",stopAll)
     local miscellaneous=page("Miscellaneous")
     local esp=card(miscellaneous[1],"ESP")
-    toggle(esp,"Players","Players");toggle(esp,"Loaded enemies","Enemies");toggle(esp,"Loaded NPCs","NPCs");toggle(esp,"Fruit-named tools","Fruits")
+    toggle(esp,"Players","Players");toggle(esp,"Loaded enemies","Enemies");toggle(esp,"Loaded NPCs","NPCs");toggle(esp,"Loaded chests","Chests");toggle(esp,"Fruit-named tools","Fruits")
     label(esp,"Only replicated objects can be shown. Fruit labels are name-based candidates, not verified fruit spawns.",82,C.muted,11)
     local visuals=card(miscellaneous[2],"Ambience")
     local lightProperties={"Brightness","ClockTime","Ambient","OutdoorAmbient","GlobalShadows"}
@@ -282,6 +303,24 @@ local function boot()
         end
     end
     if locationCount==0 then label(islands,"No supported Map models found. Use the game report instead of guessed coordinates.",90,C.muted) end
+    local npcTravel=card(travel[2],"Loaded NPCs")
+    button(npcTravel,"Refresh NPC destinations",function()
+        for _,child in npcTravel:GetChildren() do if child:IsA("TextButton") and child.Name=="NPCDestination" then child:Destroy() end end
+        local folder=workspace:FindFirstChild("NPCs");local count=0
+        if folder then for _,npc in folder:GetChildren() do
+            if npc:IsA("Model") and count<35 then
+                count+=1
+                local destination=button(npcTravel,npc.Name,function()
+                    local rp=root();if not rp or not npc.Parent then log("NPC or character unavailable");return end
+                    if state.flags.EnemyAssist then disableAssist("Enemy assist stopped for NPC travel") end
+                    stopMovement();local pivot=npc:GetPivot();local distance=(rp.Position-pivot.Position).Magnitude
+                    state.tween=TweenService:Create(rp,TweenInfo.new(math.clamp(distance/120,.2,25),Enum.EasingStyle.Linear),{CFrame=pivot*CFrame.new(0,0,5)})
+                    state.tween:Play();log("Moving to NPC: "..npc.Name..". Interact using the game's own prompt.")
+                end);destination.Name="NPCDestination"
+            end
+        end end
+        log("Listed "..count.." loaded NPC destinations")
+    end)
     local settings=page("Settings")
     local config=card(settings[1],"Configuration")
     local configPath="TenshiFruitsV2-settings.json"
@@ -319,6 +358,13 @@ local function boot()
         if state.flags.Players then for _,p in Players:GetPlayers() do if p~=lp and p.Character then add(p.Character:FindFirstChild("HumanoidRootPart"),p.DisplayName,Color3.fromRGB(170,190,255)) end end end
         if state.flags.Enemies then local enemies=workspace:FindFirstChild("Enemies");if enemies then for _,e in enemies:GetChildren() do local h=e:FindFirstChildOfClass("Humanoid");if h and h.Health>0 then add(e:FindFirstChild("HumanoidRootPart"),e.Name,Color3.fromRGB(255,185,120)) end end end end
         if state.flags.NPCs then local folder=workspace:FindFirstChild("NPCs");if folder then for _,npc in folder:GetChildren() do add(npc:FindFirstChild("HumanoidRootPart") or npc:FindFirstChild("Head"),npc.Name,Color3.fromRGB(180,240,210)) end end end
+        if state.flags.Chests then
+            local folder=workspace:FindFirstChild("ChestModels")
+            if folder then for _,chest in folder:GetChildren() do
+                local part=chest:IsA("BasePart") and chest or chest:FindFirstChildWhichIsA("BasePart",true)
+                add(part,chest.Name,Color3.fromRGB(255,215,100))
+            end end
+        end
         if state.flags.Fruits then for _,v in workspace:GetChildren() do if v:IsA("Tool") and v.Name:lower():find("fruit",1,true) then add(v:FindFirstChild("Handle"),v.Name,Color3.fromRGB(190,245,140)) end end end
         for part,bill in state.esp do if not wanted[part] or not part.Parent then bill:Destroy();state.esp[part]=nil end end
     end
