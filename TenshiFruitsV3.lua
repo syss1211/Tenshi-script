@@ -1,7 +1,7 @@
 -- Tenshi Fruits V3 (versioned: see VERSION below): standalone client tools and runtime diagnostics.
 -- Gameplay automation is intentionally not claimed without verified integration.
 local function boot()
-    local VERSION="5.13"
+    local VERSION="5.14-dev"
     local CHANGES="5.13  heal hovering above enemies\n5.12  respawn resets combat state, safer retreat spot\n5.11  heal nearby instead of walking back to the quest\n5.10  confirm dialog times out, plan adopts running task\n5.9  boss/mastery pause leveling then resume, skills only on ground\n5.8  no walking back to quest NPC mid-quest\n5.7  auto skills + weapon rotation\n5.6  chest watch (grabs chests during leveling)\n5.5  walks to enemy spawns when none is loaded\n5.4  best weapon switching, chest type filter\n5.3  fix: leveling stopped itself (invalid weapon crashed CombatController)\n5.2  confirmation dialog on conflicts\n5.1  plan enforces one task at a time (fixes standing still)\n5.0  Plan tab: progress + ordered master plan\n4.4  fruit priority over leveling, run order\n4.3  auto hit, fullbright/fog/FOV held on, icon drag fix\n4.2  auto save/load of preferences\n4.1  server hop + fruit hunt\n4.0  safe island travel (fly over, land on real ground)\n3.9  x hides to icon, unload in Settings, tab fixes\n3.8  floating launcher icon, mobile layout, anti-AFK\n3.7  travel speed control, fruit rarity\n3.6  fruit skill unlock levels\n3.5  saved mastery/boss targets\n3.4  auto collect fruit, tidier UI\n3.3  boss farming\n3.2  mastery\n3.1  fruits page"
     if not game:IsLoaded() then game.Loaded:Wait() end
     local Players=game:GetService("Players")
@@ -16,6 +16,7 @@ local function boot()
     if env.__TenshiFruitsV2 then pcall(env.__TenshiFruitsV2.destroy) end
     local state: {[string]: any}={dead=false,connections={},esp={},visual={},tween=nil,logs={},flags={Players=false,Enemies=false,Fruits=false,FruitNotify=true,MasteryGoal=false,AutoFruit=false,BossFarm=false,BossAllowHigher=false,NPCs=false,Chests=false,Boats=false,SeaBeasts=false,AutoChest=false,AutoQuest=false,AutoAura=false,AutoKen=false,AutoRace=false,AutoTransform=false,AutoStats=false,Fullbright=false,NoFog=false,FOV=false,AutoEquip=false,EnemyAssist=false},fov=80,toolIndex=1,speedMul=1,fruitMinRarity=0}
     env.__TenshiFruitsV2=state
+    state.combat={safe=true,escape=.5,returnHealth=.9,height=503,delay=.15,timeout=20}
     local function connect(signal,fn)
         local c=signal:Connect(fn);table.insert(state.connections,c);return c
     end
@@ -59,8 +60,8 @@ local function boot()
     end
     local title=label(bar,"<font color=\"rgb(226,188,96)\"><b>TENSHI FRUITS</b></font>\n<font color=\"rgb(155,155,167)\">v"..VERSION.." · client tools</font>",40,C.text,12);title.RichText=true;title.Position=UDim2.fromOffset(12,4);title.Size=UDim2.fromOffset(160,40)
     instance("Frame",{Position=UDim2.new(0,0,1,-2),Size=UDim2.new(1,0,0,2),BackgroundColor3=C.accent,BorderSizePixel=0},bar)
-    local tabs=instance("ScrollingFrame",{BackgroundTransparency=1,BorderSizePixel=0,Position=UDim2.fromOffset(178,8),Size=UDim2.new(1,-262,0,32),CanvasSize=UDim2.new(),AutomaticCanvasSize=Enum.AutomaticSize.X,ScrollBarThickness=0,ScrollingDirection=Enum.ScrollingDirection.X},bar)
-    instance("UIListLayout",{FillDirection=Enum.FillDirection.Horizontal,Padding=UDim.new(0,5)},tabs)
+    local tabs=instance("ScrollingFrame",{BackgroundTransparency=1,BorderSizePixel=0,Position=UDim2.fromOffset(10,58),Size=UDim2.new(0,142,1,-96),CanvasSize=UDim2.new(),AutomaticCanvasSize=Enum.AutomaticSize.Y,ScrollBarThickness=2,ScrollingDirection=Enum.ScrollingDirection.Y},main)
+    instance("UIListLayout",{FillDirection=Enum.FillDirection.Vertical,Padding=UDim.new(0,5)},tabs)
     local function button(parent,text,callback)
         local b=instance("TextButton",{Text=text,TextColor3=C.text,Font=Enum.Font.Code,TextSize=12,BackgroundColor3=C.row,BorderSizePixel=0,AutoButtonColor=true,Size=UDim2.new(1,0,0,isTouch and 40 or 31)},parent)
         corner(b,5);border(b)
@@ -70,7 +71,7 @@ local function boot()
         connect(b.Activated,function() local success,err=pcall(callback);if not success then log(err) end end);return b
     end
     local status=label(main,"Ready · gameplay integration not verified",24,C.muted,11);status.Position=UDim2.new(0,14,1,-29);status.Size=UDim2.new(1,-28,0,24)
-    local body=instance("Frame",{BackgroundTransparency=1,Position=UDim2.fromOffset(12,59),Size=UDim2.new(1,-24,1,-96)},main)
+    local body=instance("Frame",{BackgroundTransparency=1,Position=UDim2.fromOffset(166,59),Size=UDim2.new(1,-178,1,-96)},main)
     local pages={};local pageButtons={};local active;local pageList={}
     local function show(name)
         for n,p in pages do p.Visible=n==name;pageButtons[n]:SetAttribute("on",n==name);TweenService:Create(pageButtons[n],TweenInfo.new(.18,Enum.EasingStyle.Quad),{BackgroundColor3=n==name and C.accent or C.row,TextColor3=n==name and C.bg or C.text}):Play();if n==name then p.CanvasPosition=Vector2.zero end end
@@ -81,22 +82,25 @@ local function boot()
         instance("UIListLayout",{FillDirection=Enum.FillDirection.Horizontal,Padding=UDim.new(0,10),SortOrder=Enum.SortOrder.LayoutOrder},p)
         pages[name]=p
         local layout=p:FindFirstChildOfClass("UIListLayout")
-        local b=button(tabs,name,function() show(name) end);b.AutomaticSize=Enum.AutomaticSize.X;b.Size=UDim2.fromOffset(0,32);instance("UIPadding",{PaddingLeft=UDim.new(0,14),PaddingRight=UDim.new(0,14)},b);pageButtons[name]=b
+        local b=button(tabs,name,function() show(name) end);b.AutomaticSize=Enum.AutomaticSize.None;b.Size=UDim2.new(1,-4,0,34);instance("UIPadding",{PaddingLeft=UDim.new(0,14),PaddingRight=UDim.new(0,14)},b);pageButtons[name]=b
         local cols={}
-        for i=1,3 do
-            local col=instance("Frame",{Size=UDim2.new(1/3,-9,0,0),AutomaticSize=Enum.AutomaticSize.Y,BackgroundTransparency=1,LayoutOrder=i},p)
+        for i=1,2 do
+            local col=instance("Frame",{Size=UDim2.new(.5,-9,0,0),AutomaticSize=Enum.AutomaticSize.Y,BackgroundTransparency=1,LayoutOrder=i},p)
             instance("UIListLayout",{Padding=UDim.new(0,10),SortOrder=Enum.SortOrder.LayoutOrder},col);cols[i]=col
         end
         table.insert(pageList,{layout=layout,cols=cols})
+        cols[3]=cols[2]
         return cols
     end
     local function card(col,name)
         local f=instance("Frame",{Size=UDim2.new(1,-1,0,0),AutomaticSize=Enum.AutomaticSize.Y,BackgroundColor3=C.panel,BorderSizePixel=0},col);corner(f);border(f)
         instance("UIPadding",{PaddingTop=UDim.new(0,8),PaddingBottom=UDim.new(0,10),PaddingLeft=UDim.new(0,10),PaddingRight=UDim.new(0,10)},f)
         instance("UIListLayout",{Padding=UDim.new(0,7),SortOrder=Enum.SortOrder.LayoutOrder},f)
-        local h=label(f,name,25,C.text,13);h.Font=Enum.Font.GothamBold
-        local line=instance("Frame",{Size=UDim2.new(1,0,0,1),BackgroundColor3=Color3.fromRGB(56,56,62),BorderSizePixel=0},f)
-        return f
+        local content=instance("Frame",{Size=UDim2.new(1,0,0,0),AutomaticSize=Enum.AutomaticSize.Y,BackgroundTransparency=1,LayoutOrder=2},f)
+        instance("UIListLayout",{Padding=UDim.new(0,7),SortOrder=Enum.SortOrder.LayoutOrder},content)
+        local heading=button(f,name.."   -",function()content.Visible=not content.Visible end);heading.Font=Enum.Font.GothamBold;heading.TextXAlignment=Enum.TextXAlignment.Left;heading.LayoutOrder=1;heading.BackgroundTransparency=1
+        connect(content:GetPropertyChangedSignal("Visible"),function()heading.Text=name..(content.Visible and "   -" or "   +") end)
+        return content
     end
     local toggles={}
     local function toggle(parent,text,key,onChange)
@@ -263,17 +267,17 @@ local function boot()
         local ch,h=character();local rp=root()
         if not ch or not h or h.Health<=0 or not rp then stopMovement();state.assistTarget=nil;state.inAttackRange=false;state.assistStatus="Waiting for respawn";return end
         local ratio=h.MaxHealth>0 and h.Health/h.MaxHealth or 1
-        if ratio<.4 and not state.recovering then
+        if state.flags.SafeMode and ratio<state.combat.escape and not state.recovering then
             state.recovering=true;state.recoveryStartedAt=os.clock();state.retreatCFrame=nil
             -- Heal close by: step ~70 studs away from the nearest enemy (onto real ground) instead of walking back to the quest/start point.
             local folder=workspace:FindFirstChild("Enemies");local nearRoot,nd
             if folder then for _,m in folder:GetChildren() do local r=m:FindFirstChild("HumanoidRootPart");if r then local d=(r.Position-rp.Position).Magnitude;if not nd or d<nd then nearRoot,nd=r,d end end end end
             -- Melee enemies chase on the ground, so heal hovering 55 studs up (frozen in place), then drop back to the fight.
-            state.retreatCFrame=CFrame.new(rp.Position+Vector3.new(0,55,0))
+            state.retreatCFrame=CFrame.new(rp.Position+Vector3.new(0,state.combat.height,0))
         end
         if state.recovering then
             state.assistTarget=nil;state.inAttackRange=false
-            if ratio>=.85 then state.unanchor();stopMovement();state.recovering=false;state.retreatCFrame=nil;state.assistStatus="Recovered; resuming"
+            if not state.flags.SafeMode or ratio>=state.combat.returnHealth then state.unanchor();stopMovement();state.recovering=false;state.retreatCFrame=nil;state.assistStatus="Recovered; resuming"
             else
                 local anchor=state.retreatCFrame or CFrame.new(rp.Position)
                 if not anchor then disableAssist("Recovery position unavailable; stop and move to safety manually");return end
@@ -365,7 +369,7 @@ local function boot()
                 state.session.damageObserved+=(state.observedHealth-enemyHumanoid.Health);state.noDamageSeconds=0;state.lastDamageAt=now
             else state.noDamageSeconds=(state.noDamageSeconds or 0)+(state.controllerDelta or .5) end
             state.observedHealth=enemyHumanoid.Health
-            if (state.noDamageSeconds or 0)>12 then
+            if (state.noDamageSeconds or 0)>state.combat.timeout then
                 disableAssist("Stopped: no enemy damage observed. Tool activation is not enough for this combat system.")
                 local anchor=state.recoveryCFrame
                 if anchor and (rp.Position-anchor.Position).Magnitude>8 then
@@ -374,7 +378,7 @@ local function boot()
                 end
                 return
             end
-            if now-(state.lastAttackAt or 0)>=.15 then
+            if now-(state.lastAttackAt or 0)>=state.combat.delay then
                 state.lastAttackAt=now
                 local target=Vector3.new(enemyRoot.Position.X,rp.Position.Y,enemyRoot.Position.Z)
                 if (target-rp.Position).Magnitude>.1 then rp.CFrame=CFrame.lookAt(rp.Position,target) end
@@ -660,7 +664,7 @@ local function boot()
     local leveling=card(automatic[1],"First Sea leveling")
     toggle(leveling,"Auto level quests","AutoQuest",function(on)
         if on then
-            assert(game.PlaceId==2753915549,"First Sea only for this tested build")
+            assert((game.PlaceId==2753915549 or game.PlaceId==85211729168715),"First Sea only for this tested build")
             state.questGeneration=(state.questGeneration or 0)+1;state.questRequestPending=false;state.questStatus="Starting";state.activeQuestPlan=nil;state.pendingQuestPlan=nil;state.questAttempts=0;state.questTravelling=true
             state.flags.AutoChest=false;if toggles.AutoChest then toggles.AutoChest() end
             stopMovement();state.assistTarget=nil;state.recovering=false;local rp=root();state.recoveryCFrame=state.savedRecoveryCFrame or (rp and rp.CFrame)
@@ -682,7 +686,7 @@ local function boot()
         if on then
             if state.flags.AutoChest then state.flags.AutoChest=false;if toggles.AutoChest then toggles.AutoChest() end end
             local rp=root();state.recoveryCFrame=state.savedRecoveryCFrame or (rp and rp.CFrame)
-            if game.PlaceId~=2753915549 then disableAssist("This test supports the reported First Sea place only");return end
+            if (game.PlaceId~=2753915549 and game.PlaceId~=85211729168715) then disableAssist("This test supports the reported First Sea place only");return end
             state.assistStatus="Starting";log("Enemy assist enabled. It does not accept quests or bypass server movement/combat checks.")
         else state.assistStatus="Stopped";if state.flags.MasteryGoal and state.stopMastery then task.defer(state.stopMastery,"Mastery stopped: enemy assist turned off") end;if state.flags.BossFarm and state.stopBoss and not (state.bossAssistChanging and state.bossAssistChanging()) then task.defer(state.stopBoss,"Boss farm stopped: enemy assist turned off") end end
     end
@@ -1025,7 +1029,7 @@ local function boot()
         local function refuse(msg) state.flags.BossFarm=false;task.defer(function() if toggles.BossFarm then toggles.BossFarm() end end);bStatus.Text=msg;log(msg) end
         local busy=state.flags.AutoChest and "Chest route" or state.flags.MasteryGoal and "Mastery objective" or state.flags.AutoFruit and "Auto collect fruit"
         if busy then refuse("Stop "..busy.." first (only one task may control movement/combat)");return end
-        if game.PlaceId~=2753915549 then refuse("Boss farm supports the reported First Sea place only");return end
+        if (game.PlaceId~=2753915549 and game.PlaceId~=85211729168715) then refuse("Boss farm supports the reported First Sea place only");return end
         local b=currentBoss();if not b then refuse("No boss selected");return end
         if b.level>myLevel() and not state.flags.BossAllowHigher then refuse(b.name.." is Lv "..b.level.." and you are Lv "..myLevel()..". Enable 'Allow bosses above my level' to override.");return end
         if not selectedTool() then refuse("Select a usable tool first (General page)");return end
@@ -1299,7 +1303,7 @@ local function boot()
         local remotes: any=game:GetService("ReplicatedStorage"):FindFirstChild("Remotes")
         assert(remotes and remotes:FindFirstChild("CommF_"),"Travel remote unavailable")
         if destination=="First Sea" then
-            if game.PlaceId==2753915549 then log("Already in First Sea");return false end
+            if (game.PlaceId==2753915549 or game.PlaceId==85211729168715) then log("Already in First Sea");return false end
             stopAll();return remotes.CommF_:InvokeServer("TravelMain")
         end
         assert(level and level.Value>=700,"Reach at least level 700 and unlock sea travel normally first")
@@ -1364,7 +1368,7 @@ local function boot()
     end
     local defs={
         Fruits={flag="AutoFruit",title="Collect fruits",avail=fruitsAvailable,cooldown=30},
-        Level={flag="AutoQuest",title="Level up (quests)",avail=function() return game.PlaceId==2753915549 end,cooldown=60},
+        Level={flag="AutoQuest",title="Level up (quests)",avail=function() return (game.PlaceId==2753915549 or game.PlaceId==85211729168715) end,cooldown=60},
         Boss={flag="BossFarm",title="Boss farm",avail=function() return true end,cooldown=600},
         Mastery={flag="MasteryGoal",title="Weapon mastery",avail=function() return true end,cooldown=600},
         Chest={flag="AutoChest",title="Chest route",avail=function() return true end,cooldown=300},
@@ -1489,10 +1493,95 @@ local function boot()
         end
     end)
     end
+    
+    do -- scope new controls to stay within client register limits
+    local function numberSetting(parent,title,initial,low,high,apply)
+        local box=instance("TextBox",{Text=title..": "..initial,ClearTextOnFocus=false,Font=Enum.Font.Code,TextSize=12,TextColor3=C.text,BackgroundColor3=C.row,BorderSizePixel=0,Size=UDim2.new(1,0,0,32)},parent);corner(box,5)
+        connect(box.Focused,function()box.Text=tostring(initial) end)
+        connect(box.FocusLost,function()
+            local value=tonumber(box.Text)
+            if value and value==value and math.abs(value)<math.huge then initial=math.clamp(value,low,high);apply(initial) end
+            box.Text=title..": "..initial
+        end)
+    end
+    local combatPage=page("Combat")
+    local safety=card(combatPage[1],"Safe Mode")
+    state.flags.SafeMode=true
+    toggle(safety,"Safe Mode","SafeMode",function(v)state.combat.safe=v end)
+    numberSetting(safety,"Escape Health %",50,1,95,function(v)state.combat.escape=math.min(v/100,state.combat.returnHealth-.01) end)
+    numberSetting(safety,"Return Health %",90,2,100,function(v)state.combat.returnHealth=math.max(v/100,state.combat.escape+.01) end)
+    numberSetting(safety,"Escape Height (studs)",503,10,600,function(v)state.combat.height=v end)
+    label(safety,"Used by Enemy Assist. Server movement limits still apply.",40,C.muted)
+    local attacks=card(combatPage[2],"Attack settings")
+    numberSetting(attacks,"Attack Delay (seconds)",.15,.05,2,function(v)state.combat.delay=v end)
+    numberSetting(attacks,"Attack Timeout (seconds)",20,5,120,function(v)state.combat.timeout=v end)
+    label(attacks,"Request interval only; actual damage follows game cooldowns.",40,C.muted)
+    local playerPage=page("Player")
+    local movement=card(playerPage[1],"Movement")
+    local originals=setmetatable({},{__mode="k"})
+    local playerValues={WalkSpeed=32,JumpPower=89}
+    local function remember(object,key)
+        local values=originals[object];if not values then values={};originals[object]=values end
+        if values[key]==nil then values[key]=object[key] end
+    end
+    local function restore(key)
+        for object,values in originals do if values[key]~=nil then pcall(function()object[key]=values[key] end);values[key]=nil end end
+    end
+    for _,key in {"WalkSpeed","JumpPower"} do
+        toggle(movement,"Custom "..key,key,function(on)if not on then restore(key);if key=="JumpPower" then restore("UseJumpPower") end end end)
+        numberSetting(movement,key,playerValues[key],0,key=="WalkSpeed" and 150 or 200,function(v)playerValues[key]=v end)
+    end
+    toggle(movement,"Noclip","Noclip",function(on)if not on then restore("CanCollide") end end)
+    connect(RunService.Stepped,function()
+        local ch=lp.Character;local h=ch and ch:FindFirstChildOfClass("Humanoid")
+        if h then
+            for _,key in {"WalkSpeed","JumpPower","CanCollide"} do local flag=key=="CanCollide" and "Noclip" or key;if not state.flags[flag] then restore(key);if key=="JumpPower" then restore("UseJumpPower") end end end
+            for key,value in playerValues do if state.flags[key] then remember(h,key);h[key]=value;if key=="JumpPower" then remember(h,"UseJumpPower");h.UseJumpPower=true end end end
+            if state.flags.Noclip then for _,part in ch:GetDescendants() do if part:IsA("BasePart") then remember(part,"CanCollide");part.CanCollide=false end end end
+        end
+    end)
+    table.insert(state.connections,{Disconnect=function()for _,key in {"WalkSpeed","JumpPower","UseJumpPower","CanCollide"} do restore(key) end end})
+    local race=card(playerPage[2],"Race abilities")
+    button(race,"Open existing Race controls",function()show("Automatic") end)
+    label(race,"Auto V3 / V4 controls remain in Automatic. Unlock requirements apply.",50,C.muted)
+    end
+
+    do
+        local upgradePage=page("Upgrade")
+        local section=card(upgradePage[1],"Upgrade Item")
+        local mode="Sword"
+        local info=label(section,"Status: Idle — upgrades consume materials",50,C.muted)
+        local selectMode
+        selectMode=button(section,"Upgrade Mode: Sword",function() mode=mode=="Sword" and "Gun" or "Sword";selectMode.Text="Upgrade Mode: "..mode end)
+        toggle(section,"Auto Upgrade Item","AutoUpgrade")
+        task.spawn(function()
+            while not state.dead do
+                task.wait(5)
+                if state.flags.AutoUpgrade then
+                    local ok,err=pcall(function()
+                        local chosen
+                        for _,tool in tools() do if tool.ToolTip==mode then chosen=tool;break end end
+                        if not chosen then info.Text="Equip or own a "..mode.." first";return end
+                        local rs=game:GetService("ReplicatedStorage")
+                        local flags=require(rs.Modules.Flags)
+                        local net=flags.ENCHANT_USES_NEW_SERVICE and require(rs.Modules.Net):RemoteFunction("EnchantInvoke") or rs.Remotes.CommF_
+                        local recipe
+                        if flags.ENCHANT_USES_NEW_SERVICE then recipe=net:InvokeServer("CheckUpgrades",chosen) else recipe=net:InvokeServer("UpgradeItem","Check",chosen) end
+                        if not state.flags.AutoUpgrade or state.dead then return end
+                        if type(recipe)~="table" or not recipe.Could then info.Text="Requirements unavailable / materials missing";return end
+                        local result
+                        if flags.ENCHANT_USES_NEW_SERVICE then result=net:InvokeServer("Upgrade",chosen) else result=net:InvokeServer("UpgradeItem","Upgrade",chosen) end
+                        info.Text=result and "Upgrade requested; check item stats" or "Upgrade rejected by server"
+                    end)
+                    if not ok then info.Text="Upgrade error: "..tostring(err);state.flags.AutoUpgrade=false;if toggles.AutoUpgrade then toggles.AutoUpgrade() end end
+                end
+            end
+        end)
+    end
     local settings=page("Settings")
     local config=card(settings[1],"Configuration")
     local configPath="TenshiFruitsV2-settings.json"
-    local safeKeys={"Players","Enemies","NPCs","Chests","Boats","SeaBeasts","Fruits","Fullbright","NoFog","FOV","FruitNotify","AntiAFK","AutoEquip","BestWeapon"}
+    local safeKeys={"Players","Enemies","NPCs","Chests","Boats","SeaBeasts","Fruits","Fullbright","NoFog","FOV","FruitNotify","AutoEquip","BestWeapon"}
     function state.collectPrefs()
         local flags={};for _,k in safeKeys do flags[k]=state.flags[k]==true end
         local cam=workspace.CurrentCamera;local v=cam and cam.ViewportSize or Vector2.new(800,600);local pos=launcher.Position
@@ -1706,7 +1795,7 @@ local function boot()
                     state.compact=compact
                     for _,entry in pageList do
                         entry.layout.FillDirection=compact and Enum.FillDirection.Vertical or Enum.FillDirection.Horizontal
-                        for _,col in entry.cols do col.Size=compact and UDim2.new(1,-8,0,0) or UDim2.new(1/3,-9,0,0) end
+                        for _,col in entry.cols do col.Size=compact and UDim2.new(1,-8,0,0) or UDim2.new(.5,-9,0,0) end
                     end
                 end
                 local halfWidth=width/2;local halfHeight=height/2
@@ -1720,7 +1809,7 @@ local function boot()
             end
             local data=lp:FindFirstChild("Data");local level=data and data:FindFirstChild("Level")
             playerInfo.Text="Player: "..lp.Name.."\nLevel: "..(level and tostring(level.Value) or "not exposed").."\nCharacter: "..(root() and "Ready" or "Loading")
-            serverInfo.Text=(game.PlaceId==2753915549 and "Map: First Sea\n" or "").."Place: "..game.PlaceId.."\nPlayers: "..#Players:GetPlayers().."\nJob: "..game.JobId
+            serverInfo.Text=((game.PlaceId==2753915549 or game.PlaceId==85211729168715) and "Map: First Sea\n" or "").."Place: "..game.PlaceId.."\nPlayers: "..#Players:GetPlayers().."\nJob: "..game.JobId
             local t=selectedTool();weaponText.Text="Selected: "..(t and t.Name or "None")
             if state.flags.AutoEquip then equip() end
             updateQuest();questInfo.Text=state.questStatus or "Stopped";updateAssist();assistInfo.Text=state.assistStatus;state.updateAutoHit();if state.hitLabel then state.hitLabel.Text=state.flags.AutoHit and (state.hitStatus or "Waiting") or "Off" end;updateChest();updateAbilities();updateStats()
@@ -1814,7 +1903,7 @@ local function boot()
                 session=table.clone(state.session),playerData=values,quest={enabled=state.flags.AutoQuest,status=state.questStatus,active=state.activeQuestPlan and state.activeQuestPlan.key,pending=state.pendingQuestPlan and state.pendingQuestPlan.key},chest={enabled=state.flags.AutoChest,status=chestInfo.Text}}
         end,
         startLeveling=function()
-            assert(game.PlaceId==2753915549,"Tested First Sea place required");assert(root() and selectedTool(),"Character/tool unavailable")
+            assert((game.PlaceId==2753915549 or game.PlaceId==85211729168715),"Tested First Sea place required");assert(root() and selectedTool(),"Character/tool unavailable")
             state.questGeneration=(state.questGeneration or 0)+1;state.questRequestPending=false;state.flags.AutoQuest=true;state.activeQuestPlan=nil;state.pendingQuestPlan=nil;state.questAttempts=0;state.questTravelling=true
             state.flags.AutoChest=false;if toggles.AutoChest then toggles.AutoChest() end
             state.flags.EnemyAssist=true;state.assistTarget=nil;state.recovering=false;state.recoveryCFrame=state.savedRecoveryCFrame or root().CFrame
