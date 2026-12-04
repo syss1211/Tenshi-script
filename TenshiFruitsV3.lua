@@ -652,7 +652,7 @@ local function boot()
     -- Mastery: verified source = Tool's "Level" IntValue + "WeaponType" attribute. Reuses Enemy assist; no second combat loop.
     local masteryPage=page("Mastery")
     local mList=card(masteryPage[1],"Weapon mastery")
-    local mListText=label(mList,"Loading...",110,C.muted)
+    local mListText=label(mList,"Loading...",110,C.muted,11)
     local mGoal=card(masteryPage[2],"Objective")
     state.masteryTarget=100
     local mSel=label(mGoal,"Weapon: none",28,C.muted)
@@ -665,7 +665,18 @@ local function boot()
     end
     local function refreshMastery()
         local lines={}
-        for _,t in masteryTools() do table.insert(lines,t.Name.." ["..tostring(t:GetAttribute("WeaponType") or "?").."]  Lv "..t.Level.Value) end
+        for _,t in masteryTools() do
+            table.insert(lines,t.Name.." ["..tostring(t:GetAttribute("WeaponType") or "?").."]  Lv "..t.Level.Value)
+            if t:GetAttribute("WeaponType")=="Demon Fruit" then
+                local ok,fs=pcall(function() return require(game:GetService("ReplicatedStorage").FruitSkills)[t.Name] end)
+                local group=ok and type(fs)=="table" and fs[1]
+                if type(group)=="table" then for _,sk in group do
+                    if type(sk)=="table" and type(sk[2])=="number" then
+                        table.insert(lines,"   "..tostring(sk[1]).." "..tostring(sk[3]).." (Lv "..sk[2]..") "..(t.Level.Value>=sk[2] and "unlocked" or "locked"))
+                    end
+                end end
+            end
+        end
         mListText.Text=#lines==0 and "No weapon with mastery found" or table.concat(lines,"\n")
         mSel.Text="Weapon: "..(state.masteryTool or "none")
         mTarget.Text="Target mastery: "..state.masteryTarget
@@ -709,7 +720,7 @@ local function boot()
         log("Mastery objective started: "..tool.Name.." to "..state.masteryTarget)
     end)
     local mInfo=card(masteryPage[3],"Notes")
-    label(mInfo,"Uses the Nearest enemy assist with the selected weapon, so target choice comes from the Automatic page. Stops when the weapon's real Level reaches the target. Fruit skill keys are not automated yet.",130,C.muted,11)
+    label(mInfo,"Uses the Nearest enemy assist with the selected weapon, so target choice comes from the Automatic page. Stops when the weapon's real Level reaches the target. Fruit skills are listed with the mastery level that unlocks them, but they are not fired automatically: the game ignores synthetic key input for them.",130,C.muted,11)
     refreshMastery()
     -- Boss farming: verified source = Workspace._WorldOrigin.EnemySpawns parts named "<Name> [Lv. N] [Boss]".
     -- Travel is done here while the boss is far; combat is delegated to Enemy assist once it is loaded nearby.
