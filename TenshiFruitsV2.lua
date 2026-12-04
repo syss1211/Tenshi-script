@@ -100,7 +100,12 @@ local function boot()
         end
         table.sort(result,function(a,b) return a.Name<b.Name end);return result
     end
-    local function selectedTool() local t=tools();state.toolIndex=math.clamp(state.toolIndex,1,math.max(1,#t));return t[state.toolIndex] end
+    local function selectedTool()
+        local list=tools()
+        if state.toolName then for i,tool in list do if tool.Name==state.toolName then state.toolIndex=i;return tool end end;return nil end
+        state.toolIndex=math.clamp(state.toolIndex,1,math.max(1,#list))
+        local tool=list[state.toolIndex];if tool then state.toolName=tool.Name end;return tool
+    end
     local function equip()
         local tool=selectedTool();local ch,h=character();if tool and ch and h and tool.Parent~=ch then h:EquipTool(tool) end
         return tool
@@ -160,6 +165,7 @@ local function boot()
                 return
             end
         end
+        if not state.recoveryCFrame then state.recoveryCFrame=rp.CFrame end
         local tool=selectedTool()
         if not tool then disableAssist("Stopped: select a usable tool first");return end
         local enemy,enemyRoot,enemyHumanoid,distance
@@ -200,7 +206,15 @@ local function boot()
                 state.session.damageObserved+=(state.observedHealth-enemyHumanoid.Health);state.noDamageSeconds=0;state.lastDamageAt=now
             else state.noDamageSeconds=(state.noDamageSeconds or 0)+.5 end
             state.observedHealth=enemyHumanoid.Health
-            if (state.noDamageSeconds or 0)>12 then disableAssist("Stopped: no enemy damage observed. Tool activation is not enough for this combat system.");return end
+            if (state.noDamageSeconds or 0)>12 then
+                disableAssist("Stopped: no enemy damage observed. Tool activation is not enough for this combat system.")
+                local anchor=state.recoveryCFrame
+                if anchor and (rp.Position-anchor.Position).Magnitude>8 then
+                    state.tween=TweenService:Create(rp,TweenInfo.new(math.clamp((rp.Position-anchor.Position).Magnitude/100,.2,12),Enum.EasingStyle.Linear),{CFrame=anchor})
+                    state.tween:Play();log("Requested return to recovery position after failed combat")
+                end
+                return
+            end
             if now-(state.lastAttackAt or 0)>=.7 then
                 state.lastAttackAt=now
                 local target=Vector3.new(enemyRoot.Position.X,rp.Position.Y,enemyRoot.Position.Z)
@@ -214,7 +228,7 @@ local function boot()
     local playerInfo=label(playerCard,"Loading...",76,C.muted)
     local weapon=card(general[1],"Tools")
     local weaponText=label(weapon,"Selected: None",42,C.muted)
-    button(weapon,"Select next tool",function() local list=tools();if #list==0 then log("No tools in Backpack or Character");return end;state.toolIndex=state.toolIndex%#list+1;weaponText.Text="Selected: "..list[state.toolIndex].Name end)
+    button(weapon,"Select next tool",function() local list=tools();if #list==0 then log("No tools in Backpack or Character");return end;state.toolIndex=state.toolIndex%#list+1;state.toolName=list[state.toolIndex].Name;weaponText.Text="Selected: "..list[state.toolIndex].Name end)
     button(weapon,"Equip selected",function() local t=equip();log(t and ("Equipped: "..t.Name) or "No tool available") end)
     button(weapon,"Activate equipped tool",function() local ch=lp.Character;local t=ch and ch:FindFirstChildOfClass("Tool");if t then t:Activate();log("Tool activation requested; damage is controlled by the game server") else log("Equip a tool first") end end)
     local info=card(general[2],"Build status")
@@ -291,7 +305,7 @@ local function boot()
         local index=table.find(names,state.targetName) or 0;state.targetName=names[index%#names+1]
         state.assistTarget=nil;stopMovement();selectedLabel.Text="Target: "..state.targetName
     end)
-    toggle(assist,"Enemy assist (test)","EnemyAssist",function(on)
+    local function configureAssist(on)
         stopMovement();state.assistTarget=nil;state.inAttackRange=false;state.recovering=false
         if on then
             if state.flags.AutoChest then state.flags.AutoChest=false;if toggles.AutoChest then toggles.AutoChest() end end
@@ -299,7 +313,8 @@ local function boot()
             if game.PlaceId~=2753915549 then disableAssist("This test supports the reported First Sea place only");return end
             state.assistStatus="Starting";log("Enemy assist enabled. It does not accept quests or bypass server movement/combat checks.")
         else state.assistStatus="Stopped" end
-    end)
+    end
+    toggle(assist,"Enemy assist (test)","EnemyAssist",configureAssist)
     button(assist,"Set recovery position here",function()
         local rp=root();assert(rp,"Character unavailable")
         state.savedRecoveryCFrame=rp.CFrame;state.recoveryCFrame=rp.CFrame
@@ -533,6 +548,27 @@ local function boot()
     end
     local close=button(bar,"×",state.destroy);close.Size=UDim2.fromOffset(28,28);close.Position=UDim2.new(1,-36,0,10)
     connect(gui.Destroying,function() if not state.dead then state.destroy() end end)
+    state.api={
+        stop=stopAll,
+        startEnemy=function(name)
+            assert(not state.dead,"UI was closed")
+            assert(type(name)=="string" and (name=="Any loaded enemy" or table.find(enemyNames(),name)),"Target is not currently loaded")
+            assert(root(),"Character unavailable")
+            assert(selectedTool(),"No usable tool")
+            state.targetName=name;selectedLabel.Text="Target: "..name
+            state.flags.EnemyAssist=true;configureAssist(true)
+            if toggles.EnemyAssist then toggles.EnemyAssist() end
+            return state.flags.EnemyAssist
+        end,
+        status=function()
+            local ch,h=character();local rp=root();local data=lp:FindFirstChild("Data");local values={}
+            if data then for _,key in {"Level","Exp","Beli"} do local v=data:FindFirstChild(key);values[key]=v and tonumber(v.Value) end end
+            return {version="2.3",enabled=state.flags.EnemyAssist,target=state.targetName,status=state.assistStatus,
+                health=h and h.Health,maxHealth=h and h.MaxHealth,position=rp and {x=rp.Position.X,y=rp.Position.Y,z=rp.Position.Z},
+                session=table.clone(state.session),playerData=values}
+        end,
+        report=snapshot,
+    }
     show("General");log("V2.3 ready. Enemy assist is experimental; automatic quests, mastery and raids are not implemented.")
 end
 local ok,err=xpcall(boot,function(message) return debug.traceback(tostring(message),2) end)
