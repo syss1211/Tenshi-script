@@ -1,8 +1,8 @@
 -- Tenshi Fruits V3 (versioned: see VERSION below): standalone client tools and runtime diagnostics.
 -- Gameplay automation is intentionally not claimed without verified integration.
 local function boot()
-    local VERSION="4.2"
-    local CHANGES="4.2  auto save/load of preferences\n4.1  server hop + fruit hunt\n4.0  safe island travel (fly over, land on real ground)\n3.9  x hides to icon, unload in Settings, tab fixes\n3.8  floating launcher icon, mobile layout, anti-AFK\n3.7  travel speed control, fruit rarity\n3.6  fruit skill unlock levels\n3.5  saved mastery/boss targets\n3.4  auto collect fruit, tidier UI\n3.3  boss farming\n3.2  mastery\n3.1  fruits page"
+    local VERSION="4.3"
+    local CHANGES="4.3  auto hit, fullbright/fog/FOV held on, icon drag fix\n4.2  auto save/load of preferences\n4.1  server hop + fruit hunt\n4.0  safe island travel (fly over, land on real ground)\n3.9  x hides to icon, unload in Settings, tab fixes\n3.8  floating launcher icon, mobile layout, anti-AFK\n3.7  travel speed control, fruit rarity\n3.6  fruit skill unlock levels\n3.5  saved mastery/boss targets\n3.4  auto collect fruit, tidier UI\n3.3  boss farming\n3.2  mastery\n3.1  fruits page"
     if not game:IsLoaded() then game.Loaded:Wait() end
     local Players=game:GetService("Players")
     local RunService=game:GetService("RunService")
@@ -587,6 +587,14 @@ local function boot()
     toggle(features,"Auto Ken","AutoKen",function(on)setAbility("AutoKen",on)end)
     toggle(features,"Auto activate race","AutoRace",function(on)setAbility("AutoRace",on)end)
     toggle(features,"Auto transform race","AutoTransform",function(on)setAbility("AutoTransform",on)end)
+    do
+    local hitCard=card(automatic[2],"Auto hit (stand and fight)")
+    toggle(hitCard,"Auto hit nearby enemies","AutoHit")
+    local hitRangeButton
+    hitRangeButton=button(hitCard,"Range: 15 studs",function() local steps={10,15,25,40};local i=table.find(steps,state.hitRange) or 1;state.hitRange=steps[i%#steps+1];hitRangeButton.Text="Range: "..state.hitRange.." studs" end)
+    state.hitLabel=label(hitCard,"Off",30,C.muted,11)
+    label(hitCard,"Equips your selected tool, faces the nearest loaded enemy in range and attacks with the game's own CombatController. It never moves you.",70,C.muted,11)
+    end
     local abilityInfo=label(features,"Checking learned abilities",92,C.muted,11)
     label(features,"Uses learned abilities only. No unlocking, purchasing or cooldown bypass. Race activation runs during combat.",100,C.muted,11)
     local statCard=card(automatic[3],"Stat allocation")
@@ -944,6 +952,7 @@ local function boot()
         if inventoryText then inventoryText.Text=#owned==0 and "No fruit in inventory" or ("Inventory: "..table.concat(owned,", ")) end
     end
     state.refreshFruits=refreshFruits
+    do
     -- Server hop / fruit hunt: public server list from the Roblox games API, teleport via TeleportService, resume via queue_on_teleport + a small state file.
     local hopCard=card(fruitsPage[3],"Server hop")
     local hopInfo=label(hopCard,"Hunt: off",44,C.muted,11)
@@ -1007,6 +1016,7 @@ local function boot()
             state.flags.FruitHunt=true;if toggles.FruitHunt then toggles.FruitHunt() end
             hopInfo.Text="Hunt resumed after hop";huntStep(9)
         end
+    end
     end
     button(fruitMove,"Move to nearest fruit",function()
         local rp=root();local list=worldFruits();local e=list[1]
@@ -1253,6 +1263,45 @@ local function boot()
         if state.flags.Fruits then for _,v in workspace:GetChildren() do if isWorldFruit(v) then add(v:FindFirstChild("Handle"),v.Name..(fruitRarity(v) and (" · "..fruitRarity(v).Name) or ""),Color3.fromRGB(190,245,140)) end end end
         for part,bill in state.esp do if not wanted[part] or not part.Parent then bill:Destroy();state.esp[part]=nil end end
     end
+    -- The game rewrites Lighting/FOV periodically, so visual toggles are re-asserted every frame (cheap property compares).
+    do
+    local fullbrightColor=Color3.fromRGB(180,180,180)
+    connect(RunService.Heartbeat,function()
+        if state.dead then return end
+        local f=state.flags
+        if f.Fullbright then
+            if Lighting.Brightness~=2 then Lighting.Brightness=2 end
+            if Lighting.ClockTime~=14 then Lighting.ClockTime=14 end
+            if Lighting.Ambient~=fullbrightColor then Lighting.Ambient=fullbrightColor end
+            if Lighting.OutdoorAmbient~=fullbrightColor then Lighting.OutdoorAmbient=fullbrightColor end
+            if Lighting.GlobalShadows then Lighting.GlobalShadows=false end
+        end
+        if f.NoFog and Lighting.FogEnd<1e6 then Lighting.FogStart=1e6;Lighting.FogEnd=1e6+1 end
+        if f.FOV then local cam=workspace.CurrentCamera;if cam and cam.FieldOfView~=state.fov then cam.FieldOfView=state.fov end end
+    end)
+    state.hitRange=15
+    function state.updateAutoHit()
+        if not state.flags.AutoHit or state.flags.EnemyAssist then return end
+        local rp=root();local ch=lp.Character;local folder=workspace:FindFirstChild("Enemies");if not rp or not ch or not folder then return end
+        local best,bestDist
+        for _,m in folder:GetChildren() do
+            local h=m:FindFirstChildOfClass("Humanoid");local r=m:FindFirstChild("HumanoidRootPart")
+            if h and r and h.Health>0 then local d=(r.Position-rp.Position).Magnitude;if d<=state.hitRange and (not bestDist or d<bestDist) then best,bestDist=r,d end end
+        end
+        state.hitStatus=best and ("Hitting "..best.Parent.Name.." · "..math.floor(bestDist).." studs") or ("No enemy within "..state.hitRange.." studs")
+        if not best then return end
+        local tool=equip();if not tool or tool.Parent~=ch then return end
+        local target=Vector3.new(best.Position.X,rp.Position.Y,best.Position.Z)
+        if (target-rp.Position).Magnitude>.1 then rp.CFrame=CFrame.lookAt(rp.Position,target) end
+        if not state.combatControllerChecked then
+            state.combatControllerChecked=true
+            local controllers=game:GetService("ReplicatedStorage"):FindFirstChild("Controllers")
+            local module=controllers and controllers:FindFirstChild("CombatController")
+            if module then local ok,result=pcall(require,module);if ok and type(result)=="table" and type(result.Attack)=="function" then state.combatController=result end end
+        end
+        if state.combatController then state.combatController:Attack(tool) else tool:Activate() end
+    end
+    end
     local elapsed=0
     connect(RunService.Heartbeat,function(dt)
         if state.dead then return end
@@ -1285,7 +1334,7 @@ local function boot()
             serverInfo.Text=(game.PlaceId==2753915549 and "Map: First Sea\n" or "").."Place: "..game.PlaceId.."\nPlayers: "..#Players:GetPlayers().."\nJob: "..game.JobId
             local t=selectedTool();weaponText.Text="Selected: "..(t and t.Name or "None")
             if state.flags.AutoEquip then equip() end
-            updateQuest();questInfo.Text=state.questStatus or "Stopped";updateAssist();assistInfo.Text=state.assistStatus;updateChest();updateAbilities();updateStats()
+            updateQuest();questInfo.Text=state.questStatus or "Stopped";updateAssist();assistInfo.Text=state.assistStatus;state.updateAutoHit();if state.hitLabel then state.hitLabel.Text=state.flags.AutoHit and (state.hitStatus or "Waiting") or "Off" end;updateChest();updateAbilities();updateStats()
             if lp.Character then
                 abilityInfo.Text="Aura: "..(abilityOwned("AutoAura") and "learned" or "locked").." | Ken: "..(abilityOwned("AutoKen") and "learned" or "locked").."\nRace ability: "..(abilityOwned("AutoRace") and "unlocked" or "locked").."\nTransformation: "..(abilityOwned("AutoTransform") and "unlocked" or "locked")
             end
@@ -1322,7 +1371,7 @@ local function boot()
         if input.UserInputType==Enum.UserInputType.MouseButton1 or input.UserInputType==Enum.UserInputType.Touch then lDrag=input;lStart=input.Position;local cam=workspace.CurrentCamera;local v=cam and cam.ViewportSize or Vector2.new(800,600);local pos=launcher.Position;lOrigin=Vector2.new(pos.X.Scale*v.X+pos.X.Offset,pos.Y.Scale*v.Y+pos.Y.Offset);lMoved=false end
     end)
     connect(UIS.InputChanged,function(input)
-        if not lDrag or not (input==lDrag or input.UserInputType==Enum.UserInputType.MouseMovement) then return end
+        if not lDrag or not (input.UserInputType==Enum.UserInputType.MouseMovement or input.UserInputType==Enum.UserInputType.Touch) then return end
         local d=input.Position-lStart
         if d.Magnitude>8 then lMoved=true end
         if lMoved then
@@ -1331,7 +1380,7 @@ local function boot()
         end
     end)
     connect(UIS.InputEnded,function(input)
-        if lDrag and (input==lDrag or input.UserInputType==Enum.UserInputType.MouseButton1) then lDrag=nil;if not lMoved then state.toggleUI() end end
+        if lDrag and (input==lDrag or input.UserInputType==Enum.UserInputType.MouseButton1 or input.UserInputType==Enum.UserInputType.Touch) then lDrag=nil;if not lMoved then state.toggleUI() end end
     end)
     setOpen(true)
     local afkConn
