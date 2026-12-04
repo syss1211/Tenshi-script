@@ -1,8 +1,8 @@
 -- Tenshi Fruits V3 (versioned: see VERSION below): standalone client tools and runtime diagnostics.
 -- Gameplay automation is intentionally not claimed without verified integration.
 local function boot()
-    local VERSION="4.1"
-    local CHANGES="4.1  server hop + fruit hunt\n4.0  safe island travel (fly over, land on real ground)\n3.9  x hides to icon, unload in Settings, tab fixes\n3.8  floating launcher icon, mobile layout, anti-AFK\n3.7  travel speed control, fruit rarity\n3.6  fruit skill unlock levels\n3.5  saved mastery/boss targets\n3.4  auto collect fruit, tidier UI\n3.3  boss farming\n3.2  mastery\n3.1  fruits page"
+    local VERSION="4.2"
+    local CHANGES="4.2  auto save/load of preferences\n4.1  server hop + fruit hunt\n4.0  safe island travel (fly over, land on real ground)\n3.9  x hides to icon, unload in Settings, tab fixes\n3.8  floating launcher icon, mobile layout, anti-AFK\n3.7  travel speed control, fruit rarity\n3.6  fruit skill unlock levels\n3.5  saved mastery/boss targets\n3.4  auto collect fruit, tidier UI\n3.3  boss farming\n3.2  mastery\n3.1  fruits page"
     if not game:IsLoaded() then game.Loaded:Wait() end
     local Players=game:GetService("Players")
     local RunService=game:GetService("RunService")
@@ -103,7 +103,10 @@ local function boot()
         local b
         local function render() b.Text=text..(state.flags[key] and "   [ ON ]" or "   [ OFF ]");b.TextColor3=state.flags[key] and C.accent or C.muted end
         b=button(parent,"",function() state.flags[key]=not state.flags[key];if onChange then onChange(state.flags[key]) end;render() end)
-        toggles[key]=render;render();return b
+        toggles[key]=render;render()
+        state.toggleApply=state.toggleApply or {}
+        state.toggleApply[key]=function(v) state.flags[key]=v;if onChange then onChange(v) end;render() end
+        return b
     end
     local function root() local ch=lp.Character;return ch and ch:FindFirstChild("HumanoidRootPart") end
     local function isWorldFruit(v) return v.Parent==workspace and v:IsA("Tool") and v:FindFirstChild("Handle")~=nil and v:FindFirstChild("Fruit")~=nil end
@@ -1157,11 +1160,19 @@ local function boot()
     local settings=page("Settings")
     local config=card(settings[1],"Configuration")
     local configPath="TenshiFruitsV2-settings.json"
-    button(config,"Save settings",function()
+    local safeKeys={"Players","Enemies","NPCs","Chests","Boats","SeaBeasts","Fruits","Fullbright","NoFog","FOV","FruitNotify","AntiAFK","AutoEquip"}
+    function state.collectPrefs()
+        local flags={};for _,k in safeKeys do flags[k]=state.flags[k]==true end
+        local cam=workspace.CurrentCamera;local v=cam and cam.ViewportSize or Vector2.new(800,600);local pos=launcher.Position
+        local p=Vector2.new(pos.X.Scale*v.X+pos.X.Offset,pos.Y.Scale*v.Y+pos.Y.Offset)
+        return Http:JSONEncode({version=2,fov=state.fov,toolName=state.toolName,targetName=state.targetName,statKey=state.statKey,masteryTarget=state.masteryTarget,bossKillsTarget=state.bossKillsTarget,speedMul=state.speedMul,flags=flags,rarity=state.fruitMinRarity,launcher={x=math.floor(p.X),y=math.floor(p.Y),size=state.launchSize}})
+    end
+    button(config,"Save settings now",function()
         assert(type(writefile)=="function","File saving unavailable in this runtime")
-        writefile(configPath,Http:JSONEncode({version=2,fov=state.fov,toolName=state.toolName,targetName=state.targetName,statKey=state.statKey,masteryTarget=state.masteryTarget,bossKillsTarget=state.bossKillsTarget,speedMul=state.speedMul}));log("Saved preferences; automation is never auto-enabled")
+        local text=state.collectPrefs();writefile(configPath,text);state.lastSaved=text;log("Saved preferences (also saved automatically); automation is never auto-enabled")
     end)
-    button(config,"Load settings",function()
+    label(config,"Preferences save automatically and load on start. Automation toggles (farming, hop) always start off.",60,C.muted,11)
+    local function loadPrefs(silent)
         assert(type(readfile)=="function","File reading unavailable in this runtime")
         stopAll()
         local data=Http:JSONDecode(readfile(configPath));assert(type(data)=="table" and (data.version==1 or data.version==2),"Unsupported settings file")
@@ -1174,8 +1185,25 @@ local function boot()
         if type(data.masteryTarget)=="number" and data.masteryTarget==data.masteryTarget then state.masteryTarget=math.clamp(math.floor(data.masteryTarget),1,600);if state.refreshMastery then state.refreshMastery() end end
         if type(data.bossKillsTarget)=="number" and data.bossKillsTarget==data.bossKillsTarget then state.bossKillsTarget=math.clamp(math.floor(data.bossKillsTarget),1,20);if state.refreshBoss then state.refreshBoss() end end
         if type(data.speedMul)=="number" and state.setSpeed then state.setSpeed(data.speedMul) end
-        log("Loaded preferences; automation is stopped")
-    end)
+        if type(data.flags)=="table" and state.toggleApply then for _,k in safeKeys do
+            local v=data.flags[k];local apply=state.toggleApply[k]
+            if type(v)=="boolean" and apply and (state.flags[k]==true)~=v then pcall(apply,v) end
+        end end
+        if type(data.rarity)=="number" and data.rarity==data.rarity then state.fruitMinRarity=math.clamp(math.floor(data.rarity),0,4);if minRarityButton then minRarityButton.Text="Notify from: "..rarityNames[state.fruitMinRarity+1] end end
+        local l=data.launcher
+        if type(l)=="table" and type(l.x)=="number" and type(l.y)=="number" then
+            if type(l.size)=="number" and l.size>=30 and l.size<=80 then state.launchSize=l.size;launcher.Size=UDim2.fromOffset(l.size,l.size) end
+            local cam=workspace.CurrentCamera;local v=cam and cam.ViewportSize or Vector2.new(800,600);local s=state.launchSize
+            launcher.Position=UDim2.fromOffset(math.clamp(l.x,4,math.max(4,v.X-s-4)),math.clamp(l.y,4,math.max(4,v.Y-s-4)))
+        end
+        state.lastSaved=readfile(configPath)
+        if not silent then log("Loaded preferences; automation is stopped") end
+    end
+    button(config,"Load settings",function() loadPrefs(false) end)
+    function state.autoLoad()
+        if type(isfile)=="function" and isfile(configPath) then local ok,err=pcall(loadPrefs,true);if ok then log("Preferences loaded automatically") else log("Auto-load skipped: "..tostring(err)) end end
+        state.autoSaveReady=true
+    end
     local versionCard=card(settings[2],"Version "..VERSION)
     label(versionCard,CHANGES,130,C.muted,11)
     local interface=card(settings[2],"Interface")
@@ -1266,6 +1294,10 @@ local function boot()
                 if number then sessionStart[key]=sessionStart[key] or number;table.insert(lines,key..": "..number.." (change "..(number-sessionStart[key])..")") end
             end end
             sessionInfo.Text=table.concat(lines,"\n")
+            if state.autoSaveReady and type(writefile)=="function" and os.clock()-(state.lastSaveCheck or 0)>=2 then
+                state.lastSaveCheck=os.clock()
+                local text=state.collectPrefs();if text~=state.lastSaved then state.lastSaved=text;pcall(writefile,configPath,text) end
+            end
             if os.clock()-(state.lastEspUpdate or 0)>=.5 then state.lastEspUpdate=os.clock();espUpdate() end;status.Text="Client tools · "..#Players:GetPlayers().." players · "..active..(isTouch and " · tap T to hide" or " · RightShift or T to hide")
         end)
         if not success then
@@ -1287,7 +1319,7 @@ local function boot()
     corner(launcher,100);instance("UIStroke",{Color=C.accent,Thickness=2},launcher)
     local lDrag,lStart,lOrigin,lMoved
     connect(launcher.InputBegan,function(input)
-        if input.UserInputType==Enum.UserInputType.MouseButton1 or input.UserInputType==Enum.UserInputType.Touch then lDrag=input;lStart=input.Position;lOrigin=launcher.AbsolutePosition;lMoved=false end
+        if input.UserInputType==Enum.UserInputType.MouseButton1 or input.UserInputType==Enum.UserInputType.Touch then lDrag=input;lStart=input.Position;local cam=workspace.CurrentCamera;local v=cam and cam.ViewportSize or Vector2.new(800,600);local pos=launcher.Position;lOrigin=Vector2.new(pos.X.Scale*v.X+pos.X.Offset,pos.Y.Scale*v.Y+pos.Y.Offset);lMoved=false end
     end)
     connect(UIS.InputChanged,function(input)
         if not lDrag or not (input==lDrag or input.UserInputType==Enum.UserInputType.MouseMovement) then return end
@@ -1362,7 +1394,7 @@ local function boot()
         requestSea=requestSea,
         report=snapshot,
     }
-    show("General");if state.huntResume then pcall(state.huntResume) end;log("Tenshi V"..VERSION.." ready. CombatController and First Sea leveling are connected; higher-sea events require an eligible account.")
+    show("General");if state.autoLoad then pcall(state.autoLoad) end;if state.huntResume then pcall(state.huntResume) end;log("Tenshi V"..VERSION.." ready. CombatController and First Sea leveling are connected; higher-sea events require an eligible account.")
 end
 local ok,err=xpcall(boot,function(message) return debug.traceback(tostring(message),2) end)
 if not ok then
