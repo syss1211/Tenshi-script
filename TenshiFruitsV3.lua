@@ -1,0 +1,931 @@
+-- Tenshi Fruits V3 (V2.4 + Fruits page): standalone client tools and runtime diagnostics.
+-- Gameplay automation is intentionally not claimed without verified integration.
+local function boot()
+    if not game:IsLoaded() then game.Loaded:Wait() end
+    local Players=game:GetService("Players")
+    local RunService=game:GetService("RunService")
+    local UIS=game:GetService("UserInputService")
+    local Lighting=game:GetService("Lighting")
+    local TweenService=game:GetService("TweenService")
+    local Http=game:GetService("HttpService")
+    local lp=Players.LocalPlayer
+    assert(lp,"Run in a Roblox client")
+    local env=getgenv and getgenv() or _G
+    if env.__TenshiFruitsV2 then pcall(env.__TenshiFruitsV2.destroy) end
+    local state: {[string]: any}={dead=false,connections={},esp={},visual={},tween=nil,logs={},flags={Players=false,Enemies=false,Fruits=false,FruitNotify=true,NPCs=false,Chests=false,Boats=false,SeaBeasts=false,AutoChest=false,AutoQuest=false,AutoAura=false,AutoKen=false,AutoRace=false,AutoTransform=false,AutoStats=false,Fullbright=false,NoFog=false,FOV=false,AutoEquip=false,EnemyAssist=false},fov=80,toolIndex=1}
+    env.__TenshiFruitsV2=state
+    local function connect(signal,fn)
+        local c=signal:Connect(fn);table.insert(state.connections,c);return c
+    end
+    local function log(message)
+        table.insert(state.logs,os.date("!%H:%M:%S").." | "..tostring(message))
+        if #state.logs>12 then table.remove(state.logs,1) end
+        if state.logLabel then pcall(function()state.logLabel.Text=table.concat(state.logs,"\n")end) end
+        warn("[Tenshi V2] "..tostring(message))
+    end
+    local function instance(class,props,parent)
+        local object=Instance.new(class)
+        for k,v in props or {} do object[k]=v end
+        object.Parent=parent;return object
+    end
+    local function corner(object,r) instance("UICorner",{CornerRadius=UDim.new(0,r or 7)},object) end
+    local function border(object,color) instance("UIStroke",{Color=color or Color3.fromRGB(54,54,60),Thickness=1},object) end
+    local C={bg=Color3.fromRGB(15,15,18),panel=Color3.fromRGB(25,25,29),row=Color3.fromRGB(31,31,36),text=Color3.fromRGB(232,232,237),muted=Color3.fromRGB(155,155,167),accent=Color3.fromRGB(180,151,238)}
+    local gui=instance("ScreenGui",{Name="TenshiFruitsV2",ResetOnSpawn=false,IgnoreGuiInset=true,DisplayOrder=90,ZIndexBehavior=Enum.ZIndexBehavior.Sibling})
+    state.gui=gui
+    local candidates={}
+    local playerGui=lp:WaitForChild("PlayerGui",10)
+    if playerGui then table.insert(candidates,playerGui) end
+    if type(gethui)=="function" then local ok,p=pcall(gethui);if ok and typeof(p)=="Instance" then table.insert(candidates,p) end end
+    local ok,core=pcall(function() return game:GetService("CoreGui") end)
+    if ok then table.insert(candidates,core) end
+    local mounted=false
+    for _,p in candidates do
+        local success=pcall(function() gui.Parent=p end)
+        if success and gui.Parent==p then mounted=true;break end
+    end
+    assert(mounted,"No available GUI container")
+    local main=instance("Frame",{Size=UDim2.fromOffset(840,600),AnchorPoint=Vector2.new(.5,.5),Position=UDim2.fromScale(.5,.5),BackgroundColor3=C.bg,BorderSizePixel=0},gui)
+    corner(main,10);border(main)
+    local scale=instance("UIScale",{Scale=1},main)
+    local bar=instance("Frame",{Size=UDim2.new(1,0,0,48),BackgroundColor3=C.panel,BorderSizePixel=0},main);corner(bar,10)
+    local function label(parent,text,height,color,size)
+        return instance("TextLabel",{BackgroundTransparency=1,Text=text,TextColor3=color or C.text,Font=Enum.Font.Code,TextSize=size or 12,TextXAlignment=Enum.TextXAlignment.Left,TextYAlignment=Enum.TextYAlignment.Center,TextWrapped=true,Size=UDim2.new(1,0,0,height or 28)},parent)
+    end
+    local title=label(bar,"TENSHI FRUITS\nClient tools · v3.0",40,C.text,12);title.Position=UDim2.fromOffset(12,4);title.Size=UDim2.fromOffset(160,40)
+    local tabs=instance("Frame",{BackgroundTransparency=1,Position=UDim2.fromOffset(178,9),Size=UDim2.new(1,-224,0,30)},bar)
+    instance("UIListLayout",{FillDirection=Enum.FillDirection.Horizontal,Padding=UDim.new(0,5)},tabs)
+    local function button(parent,text,callback)
+        local b=instance("TextButton",{Text=text,TextColor3=C.text,Font=Enum.Font.Code,TextSize=12,BackgroundColor3=C.row,BorderSizePixel=0,AutoButtonColor=true,Size=UDim2.new(1,0,0,31)},parent)
+        corner(b,5);border(b);connect(b.Activated,function() local success,err=pcall(callback);if not success then log(err) end end);return b
+    end
+    local status=label(main,"Ready · gameplay integration not verified",24,C.muted,11);status.Position=UDim2.new(0,14,1,-29);status.Size=UDim2.new(1,-28,0,24)
+    local body=instance("Frame",{BackgroundTransparency=1,Position=UDim2.fromOffset(12,59),Size=UDim2.new(1,-24,1,-96)},main)
+    local pages={};local pageButtons={};local active
+    local function show(name)
+        for n,p in pages do p.Visible=n==name;pageButtons[n].BackgroundColor3=n==name and Color3.fromRGB(225,225,230) or C.row;pageButtons[n].TextColor3=n==name and C.bg or C.text end
+        active=name
+    end
+    local function page(name)
+        local p=instance("ScrollingFrame",{BackgroundTransparency=1,BorderSizePixel=0,Size=UDim2.fromScale(1,1),CanvasSize=UDim2.new(),AutomaticCanvasSize=Enum.AutomaticSize.Y,ScrollBarThickness=4,ScrollBarImageColor3=C.muted,Visible=false},body)
+        instance("UIListLayout",{FillDirection=Enum.FillDirection.Horizontal,Padding=UDim.new(0,10),SortOrder=Enum.SortOrder.LayoutOrder},p)
+        pages[name]=p
+        local b=button(tabs,name,function() show(name) end);b.Size=UDim2.fromOffset(name=="Miscellaneous" and 128 or 90,30);pageButtons[name]=b
+        local cols={}
+        for i=1,3 do
+            local col=instance("Frame",{Size=UDim2.new(1/3,-9,0,0),AutomaticSize=Enum.AutomaticSize.Y,BackgroundTransparency=1,LayoutOrder=i},p)
+            instance("UIListLayout",{Padding=UDim.new(0,10),SortOrder=Enum.SortOrder.LayoutOrder},col);cols[i]=col
+        end
+        return cols
+    end
+    local function card(col,name)
+        local f=instance("Frame",{Size=UDim2.new(1,-1,0,0),AutomaticSize=Enum.AutomaticSize.Y,BackgroundColor3=C.panel,BorderSizePixel=0},col);corner(f);border(f)
+        instance("UIPadding",{PaddingTop=UDim.new(0,8),PaddingBottom=UDim.new(0,10),PaddingLeft=UDim.new(0,10),PaddingRight=UDim.new(0,10)},f)
+        instance("UIListLayout",{Padding=UDim.new(0,7),SortOrder=Enum.SortOrder.LayoutOrder},f)
+        local h=label(f,name,25,C.text,13);h.Font=Enum.Font.GothamBold
+        local line=instance("Frame",{Size=UDim2.new(1,0,0,1),BackgroundColor3=Color3.fromRGB(56,56,62),BorderSizePixel=0},f)
+        return f
+    end
+    local toggles={}
+    local function toggle(parent,text,key,onChange)
+        local b
+        local function render() b.Text=text..(state.flags[key] and "   [ ON ]" or "   [ OFF ]");b.TextColor3=state.flags[key] and C.accent or C.muted end
+        b=button(parent,"",function() state.flags[key]=not state.flags[key];if onChange then onChange(state.flags[key]) end;render() end)
+        toggles[key]=render;render();return b
+    end
+    local function root() local ch=lp.Character;return ch and ch:FindFirstChild("HumanoidRootPart") end
+    local function isWorldFruit(v) return v.Parent==workspace and v:IsA("Tool") and v:FindFirstChild("Handle")~=nil and v:FindFirstChild("Fruit")~=nil end
+    local function character() local ch=lp.Character;local h=ch and ch:FindFirstChildOfClass("Humanoid");return ch,h end
+    local function tools()
+        local result={};for _,container in {lp:FindFirstChild("Backpack"),lp.Character} do
+            if container then for _,v in container:GetChildren() do if v:IsA("Tool") then table.insert(result,v) end end end
+        end
+        table.sort(result,function(a,b) return a.Name<b.Name end);return result
+    end
+    local function selectedTool()
+        local list=tools()
+        if state.toolName then for i,tool in list do if tool.Name==state.toolName then state.toolIndex=i;return tool end end;return nil end
+        state.toolIndex=math.clamp(state.toolIndex,1,math.max(1,#list))
+        local tool=list[state.toolIndex];if tool then state.toolName=tool.Name end;return tool
+    end
+    local function equip()
+        local tool=selectedTool();local ch,h=character();if tool and ch and h and tool.Parent~=ch then h:EquipTool(tool) end
+        return tool
+    end
+    local function stopMovement()
+        if state.tween then state.tween:Cancel();state.tween=nil end
+        state.moveTarget=nil;state.moveGoal=nil;state.movementPurpose=nil
+    end
+    local function enemyNames()
+        local folder=workspace:FindFirstChild("Enemies");local seen={};local names={}
+        if folder then for _,enemy in folder:GetChildren() do if enemy:IsA("Model") and not seen[enemy.Name] then seen[enemy.Name]=true;table.insert(names,enemy.Name) end end end
+        table.sort(names);return names
+    end
+    local function nearestEnemy(folder,position,name)
+        local best,bestRoot,bestHumanoid,bestDistance=nil,nil,nil,800
+        if folder then for _,enemy in folder:GetChildren() do
+            if enemy:IsA("Model") and (name=="Any loaded enemy" or enemy.Name==name) then
+                local humanoid=enemy:FindFirstChildOfClass("Humanoid")
+                local enemyRoot=enemy:FindFirstChild("HumanoidRootPart")
+                if humanoid and humanoid.Health>0 and enemyRoot and enemyRoot:IsA("BasePart") then
+                    local distance=(position-enemyRoot.Position).Magnitude
+                    if distance<bestDistance then best,bestRoot,bestHumanoid,bestDistance=enemy,enemyRoot,humanoid,distance end
+                end
+            end
+        end end
+        return best,bestRoot,bestHumanoid,bestDistance
+    end
+    state.session={damageObserved=0,defeatsObserved=0,chestsRemoved=0}
+    state.targetName="Bandit"
+    state.assistStatus="Stopped"
+    local function disableAssist(reason)
+        state.questGeneration=(state.questGeneration or 0)+1;state.questRequestPending=false;state.flags.EnemyAssist=false;state.flags.AutoQuest=false;if toggles.AutoQuest then toggles.AutoQuest() end;stopMovement();state.assistStatus=reason
+        if toggles.EnemyAssist then toggles.EnemyAssist() end
+        if reason then log(reason) end
+    end
+    local function updateAssist()
+        if not state.flags.EnemyAssist then return end
+        if state.flags.AutoQuest and (state.questTravelling or not state.activeQuestPlan) then return end
+        local ch,h=character();local rp=root()
+        if not ch or not h or h.Health<=0 or not rp then stopMovement();state.assistTarget=nil;state.inAttackRange=false;state.assistStatus="Waiting for respawn";return end
+        local ratio=h.MaxHealth>0 and h.Health/h.MaxHealth or 1
+        if ratio<.4 and not state.recovering then state.recovering=true;state.recoveryStartedAt=os.clock() end
+        if state.recovering then
+            state.assistTarget=nil;state.inAttackRange=false
+            if ratio>=.85 then stopMovement();state.recovering=false;state.assistStatus="Recovered; resuming"
+            else
+                local anchor=state.recoveryCFrame
+                if not anchor then disableAssist("Recovery position unavailable; stop and move to safety manually");return end
+                if os.clock()-(state.recoveryStartedAt or os.clock())>20 and (rp.Position-anchor.Position).Magnitude>8 then disableAssist("Retreat not progressing; move to safety manually");return end
+                if anchor and (rp.Position-anchor.Position).Magnitude>8 then
+                    if state.movementPurpose~="recovery" or not state.tween or state.tween.PlaybackState==Enum.PlaybackState.Completed then
+                        stopMovement();state.movementPurpose="recovery"
+                        state.tween=TweenService:Create(rp,TweenInfo.new(math.clamp((rp.Position-anchor.Position).Magnitude/100,.2,12),Enum.EasingStyle.Linear),{CFrame=anchor})
+                        state.tween:Play()
+                    end
+                    state.assistStatus="Retreating to start; HP "..math.floor(ratio*100).."%"
+                else stopMovement();state.assistStatus="Recovering to 85%; HP "..math.floor(ratio*100).."%" end
+                return
+            end
+        end
+        if not state.recoveryCFrame then state.recoveryCFrame=rp.CFrame end
+        local tool=selectedTool()
+        if not tool then disableAssist("Stopped: select a usable tool first");return end
+        local enemy,enemyRoot,enemyHumanoid,distance
+        local current=state.assistTarget
+        if current and current.Parent then
+            local eh=current:FindFirstChildOfClass("Humanoid");local er=current:FindFirstChild("HumanoidRootPart")
+            if eh and eh.Health>0 and er and (er.Position-rp.Position).Magnitude<800 and (state.targetName=="Any loaded enemy" or current.Name==state.targetName) then
+                enemy,enemyRoot,enemyHumanoid,distance=current,er,eh,(er.Position-rp.Position).Magnitude
+            end
+        end
+        if not enemy and current then
+            local oldHumanoid=current:FindFirstChildOfClass("Humanoid")
+            if oldHumanoid and oldHumanoid.Health<=0 and state.countedDefeat~=current then state.countedDefeat=current;state.session.defeatsObserved+=1 end
+        end
+        if not enemy then enemy,enemyRoot,enemyHumanoid,distance=nearestEnemy(workspace:FindFirstChild("Enemies"),rp.Position,state.targetName) end
+        if not enemy then stopMovement();state.assistStatus="Waiting for loaded "..state.targetName;state.assistTarget=nil;return end
+        local now=os.clock()
+        if state.assistTarget~=enemy then
+            stopMovement();state.assistTarget=enemy;state.observedHealth=enemyHumanoid.Health;state.noDamageSeconds=0;state.lastDamageAt=now;state.lastProgressAt=now;state.previousDistance=distance
+        end
+        equip()
+        if distance>4.5 then
+            state.inAttackRange=false
+            state.assistStatus="Moving to "..enemy.Name.." · "..math.floor(distance).." studs"
+            if distance<(state.previousDistance or distance)-2 then state.lastProgressAt=now;state.previousDistance=distance end
+            if now-(state.lastProgressAt or now)>12 then disableAssist("Stopped: movement not progressing or rejected by server");return end
+            if not state.tween or state.moveTarget~=enemyRoot or not state.moveGoal or (enemyRoot.Position-state.moveGoal).Magnitude>8 then
+                stopMovement();state.moveTarget=enemyRoot;state.moveGoal=enemyRoot.Position
+                local goal=enemyRoot.CFrame*CFrame.new(0,0,3)
+                state.tween=TweenService:Create(rp,TweenInfo.new(math.clamp(distance/120,.15,8),Enum.EasingStyle.Linear),{CFrame=goal})
+                state.tween:Play()
+            end
+        else
+            stopMovement();state.previousDistance=distance;state.lastProgressAt=now
+            state.inAttackRange=true
+            state.assistStatus="Tool activation: "..enemy.Name.." · HP "..math.ceil(enemyHumanoid.Health)
+            if enemyHumanoid.Health<(state.observedHealth or enemyHumanoid.Health) then
+                state.session.damageObserved+=(state.observedHealth-enemyHumanoid.Health);state.noDamageSeconds=0;state.lastDamageAt=now
+            else state.noDamageSeconds=(state.noDamageSeconds or 0)+(state.controllerDelta or .5) end
+            state.observedHealth=enemyHumanoid.Health
+            if (state.noDamageSeconds or 0)>12 then
+                disableAssist("Stopped: no enemy damage observed. Tool activation is not enough for this combat system.")
+                local anchor=state.recoveryCFrame
+                if anchor and (rp.Position-anchor.Position).Magnitude>8 then
+                    state.tween=TweenService:Create(rp,TweenInfo.new(math.clamp((rp.Position-anchor.Position).Magnitude/100,.2,12),Enum.EasingStyle.Linear),{CFrame=anchor})
+                    state.tween:Play();log("Requested return to recovery position after failed combat")
+                end
+                return
+            end
+            if now-(state.lastAttackAt or 0)>=.15 then
+                state.lastAttackAt=now
+                local target=Vector3.new(enemyRoot.Position.X,rp.Position.Y,enemyRoot.Position.Z)
+                if (target-rp.Position).Magnitude>.1 then rp.CFrame=CFrame.lookAt(rp.Position,target) end
+                if tool.Parent==ch then
+                    if not state.combatControllerChecked then
+                        state.combatControllerChecked=true
+                        local controllers=game:GetService("ReplicatedStorage"):FindFirstChild("Controllers")
+                        local module=controllers and controllers:FindFirstChild("CombatController")
+                        if module then local ok,result=pcall(require,module);if ok and type(result)=="table" and type(result.Attack)=="function" then state.combatController=result end end
+                    end
+                    if state.combatController then state.combatController:Attack(tool) else tool:Activate() end
+                end
+            end
+        end
+    end
+    local function questPanel()
+        local pg=lp:FindFirstChild("PlayerGui");if not pg then return nil end
+        local hud=pg:FindFirstChild("HUDRoot");local rootUI=hud and hud:FindFirstChild("Root");local ui=rootUI and rootUI:FindFirstChild("HUD")
+        local safe=ui and ui:FindFirstChild("CoreSafeArea");local current=safe and safe:FindFirstChild("QuestWindow")
+        if current then return current end
+        local legacy=pg:FindFirstChild("Main");return legacy and legacy:FindFirstChild("Quest")
+    end
+    local function questCaption(panel)
+        local values={}
+        if panel then for _,item in panel:GetDescendants() do if item:IsA("TextLabel") then table.insert(values,item.Text) end end end
+        return table.concat(values," "):lower()
+    end
+    local function availableQuestPlans()
+        if not state.questDefinitions then
+            local rs=game:GetService("ReplicatedStorage")
+            local loader: any=require
+            state.questDefinitions=loader(rs:FindFirstChild("Quests"));state.guide=loader(rs:FindFirstChild("GuideModule"))
+        end
+        local data=lp:FindFirstChild("Data");local lv=data and data:FindFirstChild("Level");local level=lv and tonumber(lv.Value) or 0
+        local plans={}
+        for _,npc in state.guide.Data.NPCList do
+            local stages=state.questDefinitions[npc.InternalQuestName]
+            local wrongStarter=(npc.InternalQuestName=="MarineQuest" and lp.Team and lp.Team.Name~="Marines") or (npc.InternalQuestName=="BanditQuest1" and lp.Team and lp.Team.Name=="Marines")
+            if stages and not wrongStarter and typeof(npc.Position)=="Vector3" then for index,quest in stages do
+                if type(quest)=="table" and type(quest.LevelReq)=="number" and quest.LevelReq<=level and type(quest.Task)=="table" then
+                    for target,count in quest.Task do
+                        if type(target)=="string" and type(count)=="number" and count>1 then
+                            table.insert(plans,{key=npc.InternalQuestName,index=index,target=target,level=quest.LevelReq,npc=npc.NPCName,position=npc.Position})
+                        end
+                    end
+                end
+            end end
+        end
+        table.sort(plans,function(a,b)return a.level>b.level end);return plans
+    end
+    local function updateQuest()
+        if not state.flags.AutoQuest then return end
+        local rp=root();local ch,h=character();if not rp or not h or h.Health<=0 then state.questStatus="Waiting for character";state.questTravelling=true;return end
+        if state.recovering then state.questStatus="Combat recovery";return end
+        local panel=questPanel();local activeQuest=panel and panel.Visible
+        if activeQuest then
+            if not state.activeQuestPlan then
+                local caption=questCaption(panel)
+                for _,plan in availableQuestPlans() do if caption:find(plan.target:lower(),1,true) then state.activeQuestPlan=plan;break end end
+                if not state.activeQuestPlan then disableAssist("Existing quest is not a supported leveling quest; finish it manually");return end
+            end
+            local plan=state.activeQuestPlan;state.targetName=plan.target;state.questTravelling=false
+            if state.recoveryPlanKey~=plan.key then state.recoveryPlanKey=plan.key;state.recoveryCFrame=state.savedRecoveryCFrame or CFrame.new(plan.position+Vector3.new(0,0,4)) end
+            local enemy=nearestEnemy(workspace:FindFirstChild("Enemies"),rp.Position,plan.target)
+            if not enemy and (rp.Position-plan.position).Magnitude>40 then
+                state.questTravelling=true;state.questStatus="Returning to quest area: "..plan.npc
+                if state.movementPurpose~="quest-area" or not state.tween or state.tween.PlaybackState==Enum.PlaybackState.Completed then
+                    stopMovement();state.movementPurpose="quest-area"
+                    local distance=(rp.Position-plan.position).Magnitude
+                    state.tween=TweenService:Create(rp,TweenInfo.new(math.clamp(distance/100,.2,45),Enum.EasingStyle.Linear),{CFrame=CFrame.new(plan.position+Vector3.new(0,0,4))})
+                    state.tween:Play()
+                end
+                return
+            elseif state.movementPurpose=="quest-area" then stopMovement() end
+            state.questStatus="Quest: "..plan.target.." · level "..plan.level
+            return
+        end
+        state.activeQuestPlan=nil;state.questTravelling=true
+        local plan=state.pendingQuestPlan
+        if not plan then plan=availableQuestPlans()[1];state.pendingQuestPlan=plan;state.questTravelStartedAt=os.clock() end
+        if not plan then disableAssist("No eligible leveling quest found in the replicated guide");return end
+        local distance=(rp.Position-plan.position).Magnitude
+        if distance>8 then
+            state.questStatus="Getting quest: "..plan.npc.." · "..math.floor(distance).." studs"
+            if os.clock()-(state.questTravelStartedAt or os.clock())>45 then disableAssist("Quest travel timed out");return end
+            if state.movementPurpose~="quest" or not state.tween or state.tween.PlaybackState==Enum.PlaybackState.Completed then
+                stopMovement();state.movementPurpose="quest"
+                state.tween=TweenService:Create(rp,TweenInfo.new(math.clamp(distance/120,.2,35),Enum.EasingStyle.Linear),{CFrame=CFrame.new(plan.position+Vector3.new(0,0,4))})
+                state.tween:Play()
+            end
+            return
+        end
+        stopMovement();state.questStatus="Requesting "..plan.key.." / "..plan.index
+        if state.questRequestPending then
+            if os.clock()-(state.lastQuestRequest or os.clock())>12 then disableAssist("Quest request timed out; automation stopped") end
+            return
+        end
+        if os.clock()-(state.lastQuestRequest or 0)<5 then return end
+        state.questAttempts=(state.questAttempts or 0)+1
+        if state.questAttempts>3 then disableAssist("Quest was not accepted after three attempts");return end
+        state.questRequestPending=true;state.lastQuestRequest=os.clock();local generation=state.questGeneration or 0
+        task.spawn(function()
+            local ok,result=pcall(function()
+                local remotes: any=game:GetService("ReplicatedStorage"):FindFirstChild("Remotes")
+                assert(remotes and remotes:FindFirstChild("CommF_"),"Quest remote unavailable")
+                return remotes.CommF_:InvokeServer("StartQuest",plan.key,plan.index)
+            end)
+            if state.dead or generation~=(state.questGeneration or 0) then return end
+            state.questRequestPending=false
+            if ok and result==0 then state.activeQuestPlan=plan;state.pendingQuestPlan=nil;state.questAttempts=0;log("Accepted quest: "..plan.target)
+            elseif not ok then log("Quest request failed: "..tostring(result)) end
+        end)
+    end
+    local raceTools={"Last Resort","Agility","Water Body","Heavenly Blood","Heightened Senses","Energy Core","Primordial Reign"}
+    local function hasInventoryItem(name)
+        local bp=lp:FindFirstChild("Backpack");local ch=lp.Character
+        return (bp and bp:FindFirstChild(name)) or (ch and ch:FindFirstChild(name))
+    end
+    local function abilityOwned(key)
+        local ch=lp.Character;if not ch then return false end
+        if key=="AutoAura" then return ch:HasTag("Buso") end
+        if key=="AutoKen" then return ch:HasTag("Ken") end
+        if key=="AutoRace" then for _,name in raceTools do if hasInventoryItem(name) then return true end end;return false end
+        if key=="AutoTransform" then return hasInventoryItem("Awakening")~=nil end
+        return false
+    end
+    local function setAbility(key,on)
+        if on and not abilityOwned(key) then
+            state.flags[key]=false;if toggles[key] then toggles[key]() end
+            log(key..": locked on this account. Learn/unlock the ability normally first.");return false
+        end
+        state.flags[key]=on;return on
+    end
+    state.abilityRequests={};state.abilityPending={}
+    local function requestAbility(key,cooldown,fn)
+        if state.abilityPending[key] or os.clock()-(state.abilityRequests[key] or 0)<cooldown then return end
+        state.abilityRequests[key]=os.clock();state.abilityPending[key]=true
+        task.spawn(function()
+            local ok,err=pcall(fn);state.abilityPending[key]=nil
+            if not ok and not state.dead then state.flags[key]=false;if toggles[key] then toggles[key]() end;log(key.." failed: "..tostring(err)) end
+        end)
+    end
+    local function updateAbilities()
+        local ch,h=character();if not ch or not h or h.Health<=0 then return end
+        local rs=game:GetService("ReplicatedStorage");local remotes: any=rs:FindFirstChild("Remotes")
+        if not remotes then return end
+        if state.flags.AutoAura and abilityOwned("AutoAura") and not ch:FindFirstChild("HasBuso") then
+            requestAbility("AutoAura",5,function()remotes.CommF_:InvokeServer("Buso")end)
+        end
+        if state.flags.AutoKen and abilityOwned("AutoKen") and not ch:FindFirstChild("KenDisabled") then
+            local loader: any=require;local globalModule=rs:FindFirstChild("Global")
+            if globalModule then
+                local om=loader(globalModule).OM
+                if om and not om.active and (lp:GetAttribute("KenDodgesLeft") or 1)>0 then
+                    requestAbility("AutoKen",10,function()om:setActive(true);remotes.CommE:FireServer("Ken",true)end)
+                end
+            end
+        end
+        if state.flags.AutoRace and abilityOwned("AutoRace") and state.flags.EnemyAssist and not state.recovering then
+            requestAbility("AutoRace",20,function()remotes.CommE:FireServer("ActivateAbility")end)
+        end
+        if state.flags.AutoTransform and abilityOwned("AutoTransform") then
+            local energy=ch:FindFirstChild("RaceEnergy");local transformed=ch:FindFirstChild("RaceTransformed")
+            if energy and energy.Value>=1 and transformed and not transformed.Value then
+                requestAbility("AutoTransform",10,function()
+                    local events=rs:FindFirstChild("Events");local event=events and events:FindFirstChild("ActivateRaceV4")
+                    assert(event and event:IsA("BindableEvent"),"Transformation event unavailable");event:Fire()
+                end)
+            end
+        end
+    end
+    state.statKey="Melee"
+    local function investPoint(key)
+        local data=lp:FindFirstChild("Data");local points=data and data:FindFirstChild("Points");local stats=data and data:FindFirstChild("Stats")
+        local selected=stats and stats:FindFirstChild(key);local level=selected and selected:FindFirstChild("Level")
+        assert(points and points.Value>=1,"No unspent stat points")
+        assert(level,"Unknown stat selection")
+        local before={points=points.Value,level=level.Value}
+        local remotes: any=game:GetService("ReplicatedStorage"):FindFirstChild("Remotes")
+        assert(remotes and remotes:FindFirstChild("CommF_"),"Stat remote unavailable")
+        local response=remotes.CommF_:InvokeServer("AddPoint",key,1)
+        return {key=key,before=before,after={points=points.Value,level=level.Value},response=response}
+    end
+    local function updateStats()
+        if not state.flags.AutoStats or state.statPending or os.clock()-(state.lastStatRequest or 0)<1 then return end
+        local data=lp:FindFirstChild("Data");local points=data and data:FindFirstChild("Points")
+        if not points or points.Value<1 then return end
+        state.lastStatRequest=os.clock();state.statPending=true
+        task.spawn(function()
+            local ok,result=pcall(investPoint,state.statKey);state.statPending=false
+            if not ok then state.flags.AutoStats=false;if toggles.AutoStats then toggles.AutoStats() end;log(result)
+            elseif result.after.points>=result.before.points then
+                state.statFailures=(state.statFailures or 0)+1
+                if state.statFailures>=3 then state.flags.AutoStats=false;if toggles.AutoStats then toggles.AutoStats() end;log("Stat investment not confirmed; stopped") end
+            else state.statFailures=0 end
+        end)
+    end
+    local general=page("General")
+    local playerCard=card(general[1],"Player")
+    local playerInfo=label(playerCard,"Loading...",76,C.muted)
+    local weapon=card(general[1],"Tools")
+    local weaponText=label(weapon,"Selected: None",42,C.muted)
+    button(weapon,"Select next tool",function() local list=tools();if #list==0 then log("No tools in Backpack or Character");return end;state.toolIndex=state.toolIndex%#list+1;state.toolName=list[state.toolIndex].Name;weaponText.Text="Selected: "..list[state.toolIndex].Name end)
+    button(weapon,"Equip selected",function() local t=equip();log(t and ("Equipped: "..t.Name) or "No tool available") end)
+    button(weapon,"Activate equipped tool",function() local ch=lp.Character;local t=ch and ch:FindFirstChildOfClass("Tool");if t then t:Activate();log("Tool activation requested; damage is controlled by the game server") else log("Equip a tool first") end end)
+    local info=card(general[2],"Build status")
+    label(info,"Client tools plus experimental nearest-enemy assist using loaded Workspace.Enemies models.",88,C.muted)
+    label(info,"Enemy assist requests movement and normal Tool activation. First Sea leveling uses the game quest guide. Higher-sea events are not verified.",105,Color3.fromRGB(226,188,115))
+    local function snapshot()
+        local result={placeId=game.PlaceId,gameId=game.GameId,jobId=game.JobId,roots={},containers={},playerData={}}
+        for _,container in {workspace,game:GetService("ReplicatedStorage")} do
+            local entries={};for _,child in container:GetChildren() do table.insert(entries,{name=child.Name,class=child.ClassName}) end
+            result.roots[container.Name]=entries
+        end
+        for _,name in {"Enemies","Map","NPCs","Boats","ChestModels","SeaBeasts","SeaEvents"} do
+            local f=workspace:FindFirstChild(name);local items={}
+            if f then local children=f:GetChildren();for i=1,math.min(#children,40) do table.insert(items,{name=children[i].Name,class=children[i].ClassName}) end end
+            result.containers[name]=items
+        end
+        local remotes=game:GetService("ReplicatedStorage"):FindFirstChild("Remotes")
+        if remotes then local list={};for _,v in remotes:GetChildren() do table.insert(list,{name=v.Name,class=v.ClassName}) end;result.containers.Remotes=list end
+        local data=lp:FindFirstChild("Data")
+        if data then for _,v in data:GetChildren() do if v:IsA("ValueBase") then result.playerData[v.Name]=tostring(v.Value) end end end
+        result.tools={}
+        for _,tool in tools() do table.insert(result.tools,{name=tool.Name,tooltip=tool.ToolTip}) end
+        result.questUI={}
+        local quest=questPanel()
+        if quest then
+            result.questVisible=quest.Visible
+            for _,item in quest:GetDescendants() do
+                if item:IsA("TextLabel") or item:IsA("TextButton") then
+                    if #result.questUI<30 then table.insert(result.questUI,{name=item.Name,text=item.Text}) end
+                end
+            end
+        end
+        return Http:JSONEncode(result)
+    end
+    local diagnostics=card(general[3],"Diagnostics")
+    button(diagnostics,"Copy quest definitions",function()
+        local module=game:GetService("ReplicatedStorage"):FindFirstChild("Quests")
+        assert(module and module:IsA("ModuleScript"),"Quests module not replicated")
+        local ok,value=pcall(require,module);assert(ok,"Quest module could not be read: "..tostring(value))
+        local seen={};local budget=1200
+        local function simplify(v,depth)
+            if budget<=0 then return "[entry limit]" end;budget-=1
+            local kind=typeof(v)
+            if kind=="string" then return v:sub(1,300) end
+            if kind=="number" then return v==v and math.abs(v)<math.huge and v or tostring(v) end
+            if kind=="boolean" then return v end
+            if kind=="Vector3" then return {x=v.X,y=v.Y,z=v.Z} end
+            if kind=="CFrame" then return {x=v.Position.X,y=v.Position.Y,z=v.Position.Z} end
+            if type(v)~="table" then return "["..kind.."]" end
+            if depth>6 or seen[v] then return "[nested table]" end
+            seen[v]=true;local out={};local count=0
+            for key,item in v do
+                if type(key)=="string" or type(key)=="number" then
+                    count+=1;if count>120 or budget<=0 then out._truncated=true;break end
+                    out[tostring(key)]=simplify(item,depth+1)
+                end
+            end
+            seen[v]=nil;return out
+        end
+        local text=Http:JSONEncode({placeId=game.PlaceId,quests=simplify(value,0)})
+        if type(setclipboard)=="function" then setclipboard(text);log("Copied bounded quest definitions; no remotes invoked")
+        elseif type(writefile)=="function" then writefile("TenshiFruits-quests.json",text);log("Saved TenshiFruits-quests.json")
+        else error("No clipboard or file API available") end
+    end)
+    button(diagnostics,"Copy game report",function() local report=snapshot();if type(setclipboard)=="function" then setclipboard(report);log("Copied game report") elseif type(writefile)=="function" then writefile("TenshiFruits-runtime.json",report);log("Saved TenshiFruits-runtime.json") else log("Clipboard and file APIs unavailable; no report exported") end end)
+    state.logLabel=label(diagnostics,"No errors",270,C.muted,10);state.logLabel.TextYAlignment=Enum.TextYAlignment.Top
+    local automatic=page("Automatic")
+    local at=card(automatic[1],"Tool management");toggle(at,"Auto equip selected","AutoEquip")
+    local leveling=card(automatic[1],"First Sea leveling")
+    toggle(leveling,"Auto level quests","AutoQuest",function(on)
+        if on then
+            assert(game.PlaceId==2753915549,"First Sea only for this tested build")
+            state.questGeneration=(state.questGeneration or 0)+1;state.questRequestPending=false;state.questStatus="Starting";state.activeQuestPlan=nil;state.pendingQuestPlan=nil;state.questAttempts=0;state.questTravelling=true
+            state.flags.AutoChest=false;if toggles.AutoChest then toggles.AutoChest() end
+            stopMovement();state.assistTarget=nil;state.recovering=false;local rp=root();state.recoveryCFrame=state.savedRecoveryCFrame or (rp and rp.CFrame)
+            state.flags.EnemyAssist=true;if toggles.EnemyAssist then toggles.EnemyAssist() end
+        else disableAssist("Auto leveling stopped");state.questTravelling=false end
+    end)
+    local questInfo=label(leveling,"Stopped",75,C.muted,11)
+    label(leveling,"Uses the game's own quest definitions and NPC positions. Existing unrelated quests are preserved. No purchases are made.",100,C.muted,11)
+    local assist=card(automatic[2],"Nearest enemy assist")
+    local selectedLabel=label(assist,"Target: Bandit",30,C.muted)
+    button(assist,"Target nearest (any)",function() state.targetName="Any loaded enemy";state.assistTarget=nil;stopMovement();selectedLabel.Text="Target: nearest loaded enemy" end)
+    button(assist,"Select next enemy",function()
+        local names=enemyNames();if #names==0 then log("No loaded enemies found");return end
+        local index=table.find(names,state.targetName) or 0;state.targetName=names[index%#names+1]
+        state.assistTarget=nil;stopMovement();selectedLabel.Text="Target: "..state.targetName
+    end)
+    local function configureAssist(on)
+        stopMovement();state.assistTarget=nil;state.inAttackRange=false;state.recovering=false
+        if on then
+            if state.flags.AutoChest then state.flags.AutoChest=false;if toggles.AutoChest then toggles.AutoChest() end end
+            local rp=root();state.recoveryCFrame=state.savedRecoveryCFrame or (rp and rp.CFrame)
+            if game.PlaceId~=2753915549 then disableAssist("This test supports the reported First Sea place only");return end
+            state.assistStatus="Starting";log("Enemy assist enabled. It does not accept quests or bypass server movement/combat checks.")
+        else state.assistStatus="Stopped" end
+    end
+    toggle(assist,"Enemy assist (test)","EnemyAssist",configureAssist)
+    button(assist,"Set recovery position here",function()
+        local rp=root();assert(rp,"Character unavailable")
+        state.savedRecoveryCFrame=rp.CFrame;state.recoveryCFrame=rp.CFrame
+        log("Recovery position saved. Choose an open location away from enemies.")
+    end)
+    local assistInfo=label(assist,"Stopped",75,C.muted,11)
+    label(assist,"Select a melee/sword tool. Locks one target and faces it. Retreats to starting position below 40% HP; resumes at 85%. Start from a clear, safe area.",106,C.muted,11)
+    local features=card(automatic[1],"Advanced progression")
+    toggle(features,"Auto Aura","AutoAura",function(on)setAbility("AutoAura",on)end)
+    toggle(features,"Auto Ken","AutoKen",function(on)setAbility("AutoKen",on)end)
+    toggle(features,"Auto activate race","AutoRace",function(on)setAbility("AutoRace",on)end)
+    toggle(features,"Auto transform race","AutoTransform",function(on)setAbility("AutoTransform",on)end)
+    local abilityInfo=label(features,"Checking learned abilities",92,C.muted,11)
+    label(features,"Uses learned abilities only. No unlocking, purchasing or cooldown bypass. Race activation runs during combat.",100,C.muted,11)
+    local statCard=card(automatic[1],"Stat allocation")
+    local statLabel=label(statCard,"Selected: Melee",32,C.muted)
+    button(statCard,"Select next stat",function()
+        assert(not state.flags.AutoStats,"Stop Auto stats before changing selection")
+        local keys={"Melee","Defense","Sword","Gun","Demon Fruit"};local index=table.find(keys,state.statKey) or 1
+        state.statKey=keys[index%#keys+1];statLabel.Text="Selected: "..state.statKey
+    end)
+    toggle(statCard,"Auto stats","AutoStats",function(on)if on then log("Auto stats enabled: unspent points will be invested in "..state.statKey) end end)
+    label(statCard,"Uses unspent stat points, one at a time. Off by default. These are normal permanent character stat investments.",108,C.muted,11)
+    local worlds=card(automatic[1],"Worlds & races")
+    label(worlds,"Auto Second / Third Sea, Race V2 / V3 / V4 and Gear: not connected. These require quest progress and tested game-specific actions.",120,C.muted,11)
+    local bosses=card(automatic[3],"Bosses & events")
+    label(bosses,"Cake Prince, Dragon Hunter, Factory, pirate raids, Rip Indra and Leviathan: not connected. Loaded enemies can be selected in Enemy assist.",130,C.muted,11)
+    local sea=card(automatic[3],"Sea & materials")
+    label(sea,"Sea Beast, Terror Shark, boats, swords and material quests: not connected. No purchases or remote calls are made by these status cards.",120,C.muted,11)
+    local pending=card(automatic[2],"Game integration")
+    label(pending,"Your report confirms Enemies, NPCs and map locations. CombatController and StartQuest are connected from the current game scripts. Higher-sea raid progression remains unverified.",100,C.muted)
+    button(pending,"Inspect game data",function() log("Use Copy game report. It lists instance names only; it does not invoke game remotes.");show("General") end)
+    local chestCard=card(automatic[1],"Chest route (test)")
+    local function configureChest(on)
+        stopMovement();state.chestTarget=nil;state.chestArrivedAt=nil
+        if on then
+            if state.flags.EnemyAssist then disableAssist("Enemy assist stopped for chest route") end
+            log("Chest route test started. Collection is verified only by object removal; purchases are never made.")
+        end
+    end
+    toggle(chestCard,"Auto chest route","AutoChest",configureChest)
+    local chestInfo=label(chestCard,"Stopped",70,C.muted,11)
+    local function stopChest(reason)
+        state.flags.AutoChest=false;state.chestTarget=nil;stopMovement();chestInfo.Text=reason
+        if toggles.AutoChest then toggles.AutoChest() end
+        if reason then log(reason) end
+    end
+    local function updateChest()
+        if not state.flags.AutoChest then return end
+        local rp=root();local ch,h=character()
+        if not rp or not h or h.Health<=0 then stopMovement();chestInfo.Text="Waiting for character";return end
+        if h.MaxHealth>0 and h.Health/h.MaxHealth<.4 then stopChest("Chest route stopped: low health");return end
+        local folder=workspace:FindFirstChild("ChestModels")
+        if not folder then stopChest("ChestModels not loaded");return end
+        if state.chestTarget and not state.chestTarget:IsDescendantOf(folder) then
+            state.session.chestsRemoved+=1;state.chestTarget=nil;state.chestArrivedAt=nil;stopMovement()
+        end
+        local part=state.chestTarget;local distance=part and (rp.Position-part.Position).Magnitude or 2500
+        if not part then
+            for _,chest in folder:GetChildren() do
+                local candidate=chest:IsA("BasePart") and chest or (chest:FindFirstChild("RootPart") or chest:FindFirstChildWhichIsA("BasePart",true))
+                if candidate then local d=(rp.Position-candidate.Position).Magnitude;if d<distance then part=candidate;distance=d end end
+            end
+            state.chestTarget=part;state.chestStartedAt=os.clock()
+        end
+        if not part then chestInfo.Text="Waiting for a loaded chest within 2500 studs";return end
+        if distance>4 then
+            if os.clock()-(state.chestStartedAt or os.clock())>30 then stopChest("Chest route stopped: movement timeout");return end
+            if state.moveTarget~=part or not state.tween then
+                stopMovement();state.moveTarget=part
+                state.tween=TweenService:Create(rp,TweenInfo.new(math.clamp(distance/100,.2,25),Enum.EasingStyle.Linear),{CFrame=part.CFrame*CFrame.new(0,2,0)})
+                state.tween:Play()
+            end
+            chestInfo.Text="Moving to "..part.Name.." · "..math.floor(distance).." studs"
+        else
+            stopMovement();state.chestArrivedAt=state.chestArrivedAt or os.clock()
+            chestInfo.Text="At chest; waiting for game collection"
+            if os.clock()-state.chestArrivedAt>8 then stopChest("Chest not collected. Game-specific interaction is required.") end
+        end
+    end
+    local controls=card(automatic[3],"Controller")
+    
+    local function stopAll()
+        state.questGeneration=(state.questGeneration or 0)+1;state.questRequestPending=false;stopMovement();state.assistStatus="Stopped";state.questStatus="Stopped";state.questTravelling=false;chestInfo.Text="Stopped";state.assistTarget=nil;state.recovering=false;for key in state.flags do state.flags[key]=false end
+        for _,render in toggles do render() end
+        for _,guiObject in state.esp do guiObject:Destroy() end;table.clear(state.esp)
+        if state.visual.fovCamera and state.visual.fovCamera.Parent then state.visual.fovCamera.FieldOfView=state.visual.fov end
+        for k,v in state.visual do if k~="fov" and k~="fovCamera" then pcall(function() Lighting[k]=v end) end end
+        table.clear(state.visual);log("Stopped and restored client changes")
+    end
+    button(controls,"Stop all / Restore",stopAll)
+    local function returnToRecovery()
+        stopAll();local rp=root();assert(rp,"Character unavailable")
+        local anchor=state.savedRecoveryCFrame or state.recoveryCFrame
+        assert(anchor,"Set a recovery position or start a quest first")
+        state.tween=TweenService:Create(rp,TweenInfo.new(math.clamp((rp.Position-anchor.Position).Magnitude/100,.2,35),Enum.EasingStyle.Linear),{CFrame=anchor})
+        state.tween:Play();log("Returning to recovery position")
+        return true
+    end
+    button(controls,"Return to recovery",returnToRecovery)
+    local miscellaneous=page("Miscellaneous")
+    local esp=card(miscellaneous[1],"ESP")
+    toggle(esp,"Players","Players");toggle(esp,"Loaded enemies","Enemies");toggle(esp,"Loaded NPCs","NPCs");toggle(esp,"Loaded chests","Chests");toggle(esp,"Loaded boats","Boats");toggle(esp,"Loaded sea beasts","SeaBeasts");toggle(esp,"Fruit-named tools","Fruits")
+    label(esp,"Only replicated objects can be shown. Fruit labels are name-based candidates, not verified fruit spawns.",82,C.muted,11)
+    local visuals=card(miscellaneous[2],"Ambience")
+    local lightProperties={"Brightness","ClockTime","Ambient","OutdoorAmbient","GlobalShadows"}
+    toggle(visuals,"Fullbright","Fullbright",function(on)
+        if on then for _,k in lightProperties do state.visual[k]=Lighting[k] end;Lighting.Brightness=2;Lighting.ClockTime=14;Lighting.Ambient=Color3.fromRGB(180,180,180);Lighting.OutdoorAmbient=Color3.fromRGB(180,180,180);Lighting.GlobalShadows=false
+        else for _,k in lightProperties do if state.visual[k]~=nil then Lighting[k]=state.visual[k];state.visual[k]=nil end end end
+    end)
+    toggle(visuals,"No distance fog","NoFog",function(on)
+        if on then state.visual.FogStart=Lighting.FogStart;state.visual.FogEnd=Lighting.FogEnd;Lighting.FogStart=1e6;Lighting.FogEnd=1e6+1
+        else for _,k in {"FogStart","FogEnd"} do if state.visual[k]~=nil then Lighting[k]=state.visual[k];state.visual[k]=nil end end end
+    end)
+    local camera=card(miscellaneous[3],"Field of View")
+    toggle(camera,"Custom FOV","FOV",function(on)
+        local cam=workspace.CurrentCamera;if not cam then return end
+        if on then state.visual.fov=cam.FieldOfView;state.visual.fovCamera=cam;cam.FieldOfView=state.fov
+        elseif state.visual.fovCamera then state.visual.fovCamera.FieldOfView=state.visual.fov;state.visual.fovCamera=nil;state.visual.fov=nil end
+    end)
+    local fovText=label(camera,"80 degrees",28,C.muted)
+    button(camera,"Increase +5",function() state.fov=math.min(110,state.fov+5);fovText.Text=state.fov.." degrees";if state.flags.FOV and workspace.CurrentCamera then workspace.CurrentCamera.FieldOfView=state.fov end end)
+    button(camera,"Decrease -5",function() state.fov=math.max(40,state.fov-5);fovText.Text=state.fov.." degrees";if state.flags.FOV and workspace.CurrentCamera then workspace.CurrentCamera.FieldOfView=state.fov end end)
+    -- Fruits: verified world spawn = Tool parented directly to Workspace with a Handle part and a "Fruit" model.
+    local fruitsPage=page("Fruits")
+    local fruitList=card(fruitsPage[1],"Fruits on map")
+    local fruitInfo=label(fruitList,"Scanning...",90,C.muted)
+    local fruitAlerts=card(fruitsPage[2],"Alerts")
+    toggle(fruitAlerts,"Spawn notifications","FruitNotify")
+    toggle(fruitAlerts,"Fruit ESP","Fruits")
+    label(fruitAlerts,"Detection: Workspace Tool + Handle + Fruit model. Event-driven (ChildAdded/ChildRemoved), no scanning loop.",70,C.muted,11)
+    local fruitMove=card(fruitsPage[3],"Movement")
+    label(fruitMove,"Moves next to the nearest fruit. Picking it up is left to you. Nothing is bought, eaten, stored or dropped.",70,C.muted,11)
+    local inventoryText
+    local function notify(title,text)
+        pcall(function() game:GetService("StarterGui"):SetCore("SendNotification",{Title=title,Text=text,Duration=6}) end)
+    end
+    local function worldFruits()
+        local list={};local rp=root()
+        for _,v in workspace:GetChildren() do
+            if isWorldFruit(v) then
+                local h=v.Handle;table.insert(list,{tool=v,name=v.Name,dist=rp and math.floor((rp.Position-h.Position).Magnitude) or -1})
+            end
+        end
+        table.sort(list,function(a,b) return a.dist<b.dist end);return list
+    end
+    local function refreshFruits()
+        local list=worldFruits();local lines={}
+        for i,e in list do if i>8 then break end;table.insert(lines,e.name.." · "..e.dist.." studs") end
+        fruitInfo.Text=#list==0 and "No fruit loaded on the map" or (#list.." fruit(s):\n"..table.concat(lines,"\n"))
+        local owned={}
+        for _,t in tools() do if t:FindFirstChild("EatRemote") then table.insert(owned,t.Name) end end
+        if inventoryText then inventoryText.Text=#owned==0 and "No fruit in inventory" or ("Inventory: "..table.concat(owned,", ")) end
+    end
+    state.refreshFruits=refreshFruits
+    button(fruitMove,"Move to nearest fruit",function()
+        local rp=root();local list=worldFruits();local e=list[1]
+        if not rp then log("Character unavailable");return end
+        if not e then log("No fruit loaded on the map");return end
+        if state.flags.AutoChest then stopChest("Chest route stopped for fruit travel") end
+        if state.flags.EnemyAssist then disableAssist("Enemy assist stopped for fruit travel") end
+        stopMovement();state.movementPurpose="fruit"
+        local target=e.tool.Handle.Position
+        state.tween=TweenService:Create(rp,TweenInfo.new(math.clamp(e.dist/150,.2,30),Enum.EasingStyle.Linear),{CFrame=CFrame.new(target+Vector3.new(0,3,0))})
+        state.tween:Play();log("Moving to "..e.name.." ("..e.dist.." studs)")
+    end)
+    button(fruitMove,"Refresh list",refreshFruits)
+    inventoryText=label(fruitList,"",40,C.muted,11)
+    connect(workspace.ChildAdded,function(v)
+        task.defer(function()
+            if state.dead then return end
+            if v:IsA("Tool") then v:WaitForChild("Handle",3) end
+            if isWorldFruit(v) then
+                refreshFruits()
+                if state.flags.FruitNotify then
+                    local rp=root();local dist=rp and math.floor((rp.Position-v.Handle.Position).Magnitude) or 0
+                    notify("Fruit spawned",v.Name.." · "..dist.." studs");log("Fruit spawned: "..v.Name)
+                end
+            end
+        end)
+    end)
+    connect(workspace.ChildRemoved,function(v) if v:IsA("Tool") then task.defer(refreshFruits) end end)
+    refreshFruits()
+    local travel=page("Teleport")
+    local islands=card(travel[1],"Loaded map locations")
+    local travelStatus=card(travel[2],"Travel status")
+    label(travelStatus,"Local movement requests only. The game server may reject movement. No server bypass is included.",94,C.muted)
+    local cancel=card(travel[3],"Controller");button(cancel,"Cancel movement",function() stopChest("Stopped");disableAssist("Stopped");stopMovement() end)
+    local seas=card(travel[3],"Unlocked sea travel")
+    local function requestSea(destination)
+        local data=lp:FindFirstChild("Data");local level=data and data:FindFirstChild("Level")
+        local remotes: any=game:GetService("ReplicatedStorage"):FindFirstChild("Remotes")
+        assert(remotes and remotes:FindFirstChild("CommF_"),"Travel remote unavailable")
+        if destination=="First Sea" then
+            if game.PlaceId==2753915549 then log("Already in First Sea");return false end
+            stopAll();return remotes.CommF_:InvokeServer("TravelMain")
+        end
+        assert(level and level.Value>=700,"Reach at least level 700 and unlock sea travel normally first")
+        local progress,argument,command
+        if destination=="Second Sea" then progress,argument,command="DressrosaQuestProgress","Dressrosa","TravelDressrosa"
+        elseif destination=="Third Sea" then progress,argument,command="ZQuestProgress","Zou","TravelZou"
+        else error("Unknown sea") end
+        assert(remotes.CommF_:InvokeServer(progress,argument)==0,"This sea's travel quest is not unlocked")
+        stopAll();return remotes.CommF_:InvokeServer(command)
+    end
+    button(seas,"First Sea",function()requestSea("First Sea")end)
+    button(seas,"Second Sea (unlocked)",function()requestSea("Second Sea")end)
+    button(seas,"Third Sea (unlocked)",function()requestSea("Third Sea")end)
+    label(seas,"Uses the game's travel checks. Does not complete sea-unlock quests. Successful travel needs separate testing on an eligible account.",110,C.muted,11)
+    local map=workspace:FindFirstChild("Map");local locationCount=0
+    if map then
+        local locations=map:GetChildren();table.sort(locations,function(a,b) return a.Name<b.Name end)
+        for _,location in locations do
+            if location:IsA("Model") or location:IsA("BasePart") then
+                locationCount+=1;if locationCount>35 then break end
+                button(islands,location.Name,function()
+                    local rp=root();if not rp or not location.Parent then log("Character/location unavailable");return end
+                    local pivot=location:IsA("Model") and location:GetPivot() or location.CFrame
+                    if state.flags.AutoChest then stopChest("Chest route stopped for manual travel") end
+                    if state.flags.EnemyAssist then disableAssist("Enemy assist stopped for manual travel") end
+                    stopMovement();local distance=(rp.Position-pivot.Position).Magnitude
+                    state.tween=TweenService:Create(rp,TweenInfo.new(math.clamp(distance/180,.2,25),Enum.EasingStyle.Linear),{CFrame=pivot+CFrame.new(0,8,0).Position})
+                    state.tween:Play();log("Local movement requested: "..location.Name)
+                end)
+            end
+        end
+    end
+    if locationCount==0 then label(islands,"No supported Map models found. Use the game report instead of guessed coordinates.",90,C.muted) end
+    local npcTravel=card(travel[2],"Loaded NPCs")
+    button(npcTravel,"Refresh NPC destinations",function()
+        for _,child in npcTravel:GetChildren() do if child:IsA("TextButton") and child.Name=="NPCDestination" then child:Destroy() end end
+        local folder=workspace:FindFirstChild("NPCs");local count=0
+        if folder then for _,npc in folder:GetChildren() do
+            if npc:IsA("Model") and count<35 then
+                count+=1
+                local destination=button(npcTravel,npc.Name,function()
+                    local rp=root();if not rp or not npc.Parent then log("NPC or character unavailable");return end
+                    if state.flags.AutoChest then stopChest("Chest route stopped for NPC travel") end
+                    if state.flags.EnemyAssist then disableAssist("Enemy assist stopped for NPC travel") end
+                    stopMovement();local pivot=npc:GetPivot();local distance=(rp.Position-pivot.Position).Magnitude
+                    state.tween=TweenService:Create(rp,TweenInfo.new(math.clamp(distance/120,.2,25),Enum.EasingStyle.Linear),{CFrame=pivot*CFrame.new(0,0,5)})
+                    state.tween:Play();log("Moving to NPC: "..npc.Name..". Interact using the game's own prompt.")
+                end);destination.Name="NPCDestination"
+            end
+        end end
+        log("Listed "..count.." loaded NPC destinations")
+    end)
+    local settings=page("Settings")
+    local config=card(settings[1],"Configuration")
+    local configPath="TenshiFruitsV2-settings.json"
+    button(config,"Save settings",function()
+        assert(type(writefile)=="function","File saving unavailable in this runtime")
+        writefile(configPath,Http:JSONEncode({version=2,fov=state.fov,toolName=state.toolName,targetName=state.targetName,statKey=state.statKey}));log("Saved preferences; automation is never auto-enabled")
+    end)
+    button(config,"Load settings",function()
+        assert(type(readfile)=="function","File reading unavailable in this runtime")
+        stopAll()
+        local data=Http:JSONDecode(readfile(configPath));assert(type(data)=="table" and (data.version==1 or data.version==2),"Unsupported settings file")
+        assert(type(data.fov)=="number" and data.fov==data.fov,"Invalid FOV")
+        state.fov=math.clamp(data.fov,40,110);fovText.Text=state.fov.." degrees"
+        if state.flags.FOV and workspace.CurrentCamera then workspace.CurrentCamera.FieldOfView=state.fov end
+        if type(data.toolName)=="string" then for _,tool in tools() do if tool.Name==data.toolName then state.toolName=tool.Name;break end end end
+        if type(data.targetName)=="string" and (data.targetName=="Any loaded enemy" or table.find(enemyNames(),data.targetName)) then state.targetName=data.targetName;selectedLabel.Text="Target: "..state.targetName end
+        if type(data.statKey)=="string" and table.find({"Melee","Defense","Sword","Gun","Demon Fruit"},data.statKey) then state.statKey=data.statKey;statLabel.Text="Selected: "..state.statKey end
+        log("Loaded preferences; automation is stopped")
+    end)
+    local interface=card(settings[2],"Interface")
+    label(interface,"RightShift: show/hide\nDrag the title bar to move.\nClose restores client changes.",90,C.muted)
+    local sessionCard=card(settings[2],"Session results")
+    local sessionInfo=label(sessionCard,"Waiting for data",150,C.muted,11)
+    label(sessionCard,"Observed damage/defeats can include other players. Chest removal alone does not prove a reward.",95,C.muted,11)
+    local sessionStart={}
+    button(sessionCard,"Reset session counters",function() state.session={damageObserved=0,defeatsObserved=0,chestsRemoved=0};table.clear(sessionStart);log("Session counters reset") end)
+    local server=card(settings[3],"Server")
+    local serverInfo=label(server,"",100,C.muted)
+    button(server,"Copy server ID",function() assert(type(setclipboard)=="function","Clipboard unavailable");setclipboard(game.JobId);log("Copied server ID") end)
+    local function espUpdate()
+        local wanted={};local counts=0;local rp=root()
+        local function add(part,text,color)
+            if not part or not part:IsA("BasePart") or counts>=80 then return end
+            if rp and (part.Position-rp.Position).Magnitude>2500 then return end
+            counts+=1;wanted[part]=true
+            local bill=state.esp[part]
+            if not bill then
+                bill=instance("BillboardGui",{Name="TenshiESP",Size=UDim2.fromOffset(180,28),AlwaysOnTop=true,Adornee=part,StudsOffset=Vector3.new(0,3,0)},gui)
+                local l=label(bill,"",28,color,12);l.Name="Caption";l.TextXAlignment=Enum.TextXAlignment.Center;l.TextStrokeTransparency=.3;state.esp[part]=bill
+            end
+            local caption=bill:FindFirstChild("Caption")
+            if caption then caption.Text=text..(rp and (" · "..math.floor((part.Position-rp.Position).Magnitude).." studs") or "");caption.TextColor3=color end
+        end
+        if state.flags.Players then for _,p in Players:GetPlayers() do if p~=lp and p.Character then add(p.Character:FindFirstChild("HumanoidRootPart"),p.DisplayName,Color3.fromRGB(170,190,255)) end end end
+        if state.flags.Enemies then local enemies=workspace:FindFirstChild("Enemies");if enemies then for _,e in enemies:GetChildren() do local h=e:FindFirstChildOfClass("Humanoid");if h and h.Health>0 then add(e:FindFirstChild("HumanoidRootPart"),e.Name,Color3.fromRGB(255,185,120)) end end end end
+        if state.flags.NPCs then local folder=workspace:FindFirstChild("NPCs");if folder then for _,npc in folder:GetChildren() do add(npc:FindFirstChild("HumanoidRootPart") or npc:FindFirstChild("Head"),npc.Name,Color3.fromRGB(180,240,210)) end end end
+        if state.flags.Chests then
+            local folder=workspace:FindFirstChild("ChestModels")
+            if folder then for _,chest in folder:GetChildren() do
+                local part=chest:IsA("BasePart") and chest or (chest:FindFirstChild("RootPart") or chest:FindFirstChildWhichIsA("BasePart",true))
+                add(part,chest.Name,Color3.fromRGB(255,215,100))
+            end end
+        end
+        for _,group in {{key="Boats",name="Boats",color=Color3.fromRGB(150,205,255)},{key="SeaBeasts",name="SeaBeasts",color=Color3.fromRGB(255,135,150)}} do
+            if state.flags[group.key] then local folder=workspace:FindFirstChild(group.name);if folder then for _,object in folder:GetChildren() do
+                add(object:IsA("BasePart") and object or object:FindFirstChildWhichIsA("BasePart",true),object.Name,group.color)
+            end end end
+        end
+        if state.flags.Fruits then for _,v in workspace:GetChildren() do if isWorldFruit(v) then add(v:FindFirstChild("Handle"),v.Name,Color3.fromRGB(190,245,140)) end end end
+        for part,bill in state.esp do if not wanted[part] or not part.Parent then bill:Destroy();state.esp[part]=nil end end
+    end
+    local elapsed=0
+    connect(RunService.Heartbeat,function(dt)
+        if state.dead then return end
+        elapsed+=dt;if elapsed<.2 then return end;state.controllerDelta=elapsed;elapsed=0
+        local success,err=pcall(function()
+            local cam=workspace.CurrentCamera
+            if cam then
+                local viewport=cam.ViewportSize
+                scale.Scale=math.max(.1,math.min(1,(viewport.X-24)/840,(viewport.Y-24)/600))
+                local halfWidth=840*scale.Scale/2;local halfHeight=600*scale.Scale/2
+                local x=main.Position.X.Scale*viewport.X+main.Position.X.Offset
+                local y=main.Position.Y.Scale*viewport.Y+main.Position.Y.Offset
+                local boundX=math.max(halfWidth+12,viewport.X-halfWidth-12)
+                local boundY=math.max(halfHeight+12,viewport.Y-halfHeight-12)
+                local clampedX=math.clamp(x,halfWidth+12,boundX)
+                local clampedY=math.clamp(y,halfHeight+12,boundY)
+                if math.abs(x-clampedX)>.5 or math.abs(y-clampedY)>.5 then main.Position=UDim2.fromOffset(clampedX,clampedY) end
+            end
+            local data=lp:FindFirstChild("Data");local level=data and data:FindFirstChild("Level")
+            playerInfo.Text="Player: "..lp.Name.."\nLevel: "..(level and tostring(level.Value) or "not exposed").."\nCharacter: "..(root() and "Ready" or "Loading")
+            serverInfo.Text=(game.PlaceId==2753915549 and "Map: First Sea\n" or "").."Place: "..game.PlaceId.."\nPlayers: "..#Players:GetPlayers().."\nJob: "..game.JobId
+            local t=selectedTool();weaponText.Text="Selected: "..(t and t.Name or "None")
+            if state.flags.AutoEquip then equip() end
+            updateQuest();questInfo.Text=state.questStatus or "Stopped";updateAssist();assistInfo.Text=state.assistStatus;updateChest();updateAbilities();updateStats()
+            if lp.Character then
+                abilityInfo.Text="Aura: "..(abilityOwned("AutoAura") and "learned" or "locked").." | Ken: "..(abilityOwned("AutoKen") and "learned" or "locked").."\nRace ability: "..(abilityOwned("AutoRace") and "unlocked" or "locked").."\nTransformation: "..(abilityOwned("AutoTransform") and "unlocked" or "locked")
+            end
+            local lines={"Damage observed: "..math.floor(state.session.damageObserved),"Defeats observed: "..state.session.defeatsObserved,"Chests disappeared: "..state.session.chestsRemoved}
+            if data then for _,key in {"Level","Exp","Beli"} do local value=data:FindFirstChild(key);local number=value and tonumber(value.Value)
+                if number then sessionStart[key]=sessionStart[key] or number;table.insert(lines,key..": "..number.." (change "..(number-sessionStart[key])..")") end
+            end end
+            sessionInfo.Text=table.concat(lines,"\n")
+            if os.clock()-(state.lastEspUpdate or 0)>=.5 then state.lastEspUpdate=os.clock();espUpdate() end;status.Text="Client tools · "..#Players:GetPlayers().." players · "..active.." · RightShift to hide"
+        end)
+        if not success then
+            stopMovement();state.flags.EnemyAssist=false;state.flags.AutoQuest=false;state.flags.AutoChest=false
+            for _,key in {"EnemyAssist","AutoQuest","AutoChest"} do if toggles[key] then pcall(toggles[key]) end end
+            if state.lastError~=tostring(err) then state.lastError=tostring(err);log(err) end;pcall(function()status.Text="Error — open General / Diagnostics"end) end
+    end)
+    local dragging=false;local dragStart;local startPosition
+    connect(title.InputBegan,function(input) if input.UserInputType==Enum.UserInputType.MouseButton1 or input.UserInputType==Enum.UserInputType.Touch then dragging=true;dragStart=input.Position;startPosition=main.Position end end)
+    connect(UIS.InputEnded,function(input) if input.UserInputType==Enum.UserInputType.MouseButton1 or input.UserInputType==Enum.UserInputType.Touch then dragging=false end end)
+    connect(UIS.InputChanged,function(input) if dragging and (input.UserInputType==Enum.UserInputType.MouseMovement or input.UserInputType==Enum.UserInputType.Touch) then local d=input.Position-dragStart;main.Position=UDim2.new(startPosition.X.Scale,startPosition.X.Offset+d.X,startPosition.Y.Scale,startPosition.Y.Offset+d.Y) end end)
+    connect(UIS.InputBegan,function(input,processed) if not processed and input.KeyCode==Enum.KeyCode.RightShift then main.Visible=not main.Visible end end)
+    function state.destroy()
+        if state.dead then return end;state.dead=true
+        for _,c in state.connections do c:Disconnect() end;table.clear(state.connections)
+        stopAll();gui:Destroy()
+        if env.__TenshiFruitsV2==state then env.__TenshiFruitsV2=nil end
+    end
+    local close=button(bar,"×",state.destroy);close.Size=UDim2.fromOffset(28,28);close.Position=UDim2.new(1,-36,0,10)
+    connect(gui.Destroying,function() if not state.dead then state.destroy() end end)
+    state.api={
+        stop=stopAll,
+        returnToRecovery=returnToRecovery,
+        startEnemy=function(name)
+            assert(not state.dead,"UI was closed")
+            assert(type(name)=="string" and (name=="Any loaded enemy" or table.find(enemyNames(),name)),"Target is not currently loaded")
+            assert(root(),"Character unavailable")
+            assert(selectedTool(),"No usable tool")
+            state.targetName=name;selectedLabel.Text="Target: "..name
+            state.flags.EnemyAssist=true;configureAssist(true)
+            if toggles.EnemyAssist then toggles.EnemyAssist() end
+            return state.flags.EnemyAssist
+        end,
+        status=function()
+            local ch,h=character();local rp=root();local data=lp:FindFirstChild("Data");local values={}
+            if data then for _,key in {"Level","Exp","Beli"} do local v=data:FindFirstChild(key);values[key]=v and tonumber(v.Value) end end
+            return {version="2.4",enabled=state.flags.EnemyAssist,target=state.targetName,status=state.assistStatus,
+                health=h and h.Health,maxHealth=h and h.MaxHealth,position=rp and {x=rp.Position.X,y=rp.Position.Y,z=rp.Position.Z},
+                session=table.clone(state.session),playerData=values,quest={enabled=state.flags.AutoQuest,status=state.questStatus,active=state.activeQuestPlan and state.activeQuestPlan.key,pending=state.pendingQuestPlan and state.pendingQuestPlan.key},chest={enabled=state.flags.AutoChest,status=chestInfo.Text}}
+        end,
+        startLeveling=function()
+            assert(game.PlaceId==2753915549,"Tested First Sea place required");assert(root() and selectedTool(),"Character/tool unavailable")
+            state.questGeneration=(state.questGeneration or 0)+1;state.questRequestPending=false;state.flags.AutoQuest=true;state.activeQuestPlan=nil;state.pendingQuestPlan=nil;state.questAttempts=0;state.questTravelling=true
+            state.flags.AutoChest=false;if toggles.AutoChest then toggles.AutoChest() end
+            state.flags.EnemyAssist=true;state.assistTarget=nil;state.recovering=false;state.recoveryCFrame=state.savedRecoveryCFrame or root().CFrame
+            if toggles.AutoQuest then toggles.AutoQuest() end;if toggles.EnemyAssist then toggles.EnemyAssist() end
+            return true
+        end,
+        setAbility=function(key,on)
+            assert(key=="AutoAura" or key=="AutoKen" or key=="AutoRace" or key=="AutoTransform","Unknown ability")
+            local enabled=setAbility(key,on);if toggles[key] then toggles[key]() end;return enabled
+        end,
+        startChest=function()
+            assert(root(),"Character unavailable");state.flags.AutoChest=true;configureChest(true)
+            if toggles.AutoChest then toggles.AutoChest() end;return true
+        end,
+        investPoint=investPoint,
+        requestSea=requestSea,
+        report=snapshot,
+    }
+    show("General");log("V2.4 ready. CombatController and First Sea leveling are connected; higher-sea events require an eligible account.")
+end
+local ok,err=xpcall(boot,function(message) return debug.traceback(tostring(message),2) end)
+if not ok then
+    local env=getgenv and getgenv() or _G
+    local old=env.__TenshiFruitsV2
+    if old and old.destroy then pcall(old.destroy) elseif old and old.gui then pcall(function() old.gui:Destroy() end) end
+    warn("[Tenshi V2] Startup error:\n"..tostring(err))
+end
