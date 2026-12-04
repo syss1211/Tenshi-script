@@ -1,8 +1,8 @@
 -- Tenshi Fruits V3 (versioned: see VERSION below): standalone client tools and runtime diagnostics.
 -- Gameplay automation is intentionally not claimed without verified integration.
 local function boot()
-    local VERSION="5.5"
-    local CHANGES="5.5  walks to enemy spawns when none is loaded\n5.4  best weapon switching, chest type filter\n5.3  fix: leveling stopped itself (invalid weapon crashed CombatController)\n5.2  confirmation dialog on conflicts\n5.1  plan enforces one task at a time (fixes standing still)\n5.0  Plan tab: progress + ordered master plan\n4.4  fruit priority over leveling, run order\n4.3  auto hit, fullbright/fog/FOV held on, icon drag fix\n4.2  auto save/load of preferences\n4.1  server hop + fruit hunt\n4.0  safe island travel (fly over, land on real ground)\n3.9  x hides to icon, unload in Settings, tab fixes\n3.8  floating launcher icon, mobile layout, anti-AFK\n3.7  travel speed control, fruit rarity\n3.6  fruit skill unlock levels\n3.5  saved mastery/boss targets\n3.4  auto collect fruit, tidier UI\n3.3  boss farming\n3.2  mastery\n3.1  fruits page"
+    local VERSION="5.7"
+    local CHANGES="5.7  auto skills + weapon rotation\n5.6  chest watch (grabs chests during leveling)\n5.5  walks to enemy spawns when none is loaded\n5.4  best weapon switching, chest type filter\n5.3  fix: leveling stopped itself (invalid weapon crashed CombatController)\n5.2  confirmation dialog on conflicts\n5.1  plan enforces one task at a time (fixes standing still)\n5.0  Plan tab: progress + ordered master plan\n4.4  fruit priority over leveling, run order\n4.3  auto hit, fullbright/fog/FOV held on, icon drag fix\n4.2  auto save/load of preferences\n4.1  server hop + fruit hunt\n4.0  safe island travel (fly over, land on real ground)\n3.9  x hides to icon, unload in Settings, tab fixes\n3.8  floating launcher icon, mobile layout, anti-AFK\n3.7  travel speed control, fruit rarity\n3.6  fruit skill unlock levels\n3.5  saved mastery/boss targets\n3.4  auto collect fruit, tidier UI\n3.3  boss farming\n3.2  mastery\n3.1  fruits page"
     if not game:IsLoaded() then game.Loaded:Wait() end
     local Players=game:GetService("Players")
     local RunService=game:GetService("RunService")
@@ -133,6 +133,7 @@ local function boot()
     end
     -- The game's CombatController errors on tools without weapon data (generic "Tool", fruits). Combat features use a real M1 weapon.
     local function combatTool()
+        if state.toolOverride and state.toolOverride.Parent then return state.toolOverride end
         local t=selectedTool()
         local function ok(x) local w=x:GetAttribute("WeaponType");return w=="Melee" or w=="Sword" or w=="Gun" end
         if state.flags.BestWeapon then
@@ -156,6 +157,7 @@ local function boot()
     end
     state.badTool={}
     function state.doAttack(tool)
+        if tool:GetAttribute("WeaponType")=="Demon Fruit" then tool:Activate();return end
         if state.combatController and not state.badTool[tool.Name] then
             local ok,err=pcall(state.combatController.Attack,state.combatController,tool)
             if ok then return end
@@ -698,6 +700,50 @@ local function boot()
             b.Size=UDim2.new(1,0,0,isTouch and 36 or 28)
             task.spawn(function() while not state.dead do b.Text=pretty[name].." chest: "..(state.chestAllow[name] and "GO" or "SKIP");b.TextColor3=state.chestAllow[name] and C.accent or C.muted;task.wait(.4) end end)
         end
+    end
+    do
+        -- Chest watch: runs beside leveling. When an allowed chest is within 1500 studs it pauses leveling, grabs it, then resumes.
+        local watchInfo=label(chestCard,"Chest watch: off",44,C.muted,11)
+        state.chestSkip={}
+        local function nearestAllowed(rp)
+            local folder=workspace:FindFirstChild("ChestModels");if not folder then return end
+            local best,bd=nil,1500
+            for _,chest in folder:GetChildren() do
+                if state.chestAllow[chest.Name]~=false and not (state.chestSkip[chest] and os.clock()-state.chestSkip[chest]<120) then
+                    local part=chest:IsA("BasePart") and chest or (chest:FindFirstChild("RootPart") or chest:FindFirstChildWhichIsA("BasePart",true))
+                    if part then local d=(rp.Position-part.Position).Magnitude;if d<bd then best,bd=chest,d end end
+                end
+            end
+            return best,bd
+        end
+        local watching=false
+        toggle(chestCard,"Chest watch (grab allowed, then resume)","ChestWatch",function(on)
+            if not on then watchInfo.Text="Chest watch: off";return end
+            if watching then return end;watching=true
+            task.spawn(function()
+                while state.flags.ChestWatch and not state.dead do
+                    local rp=root()
+                    local chest,dist
+                    if rp and not state.flags.AutoChest and not state.flags.BossFarm and not state.flags.MasteryGoal then chest,dist=nearestAllowed(rp) end
+                    if chest then
+                        local resume=(state.flags.AutoQuest and "AutoQuest") or (state.flags.EnemyAssist and "EnemyAssist") or nil
+                        if resume then pcall(state.toggleApply[resume],false) end
+                        state.chestBusy=true;watchInfo.Text="Grabbing "..chest.Name.." · "..math.floor(dist).." studs"
+                        log("Chest watch: leveling paused for "..chest.Name)
+                        pcall(state.toggleApply.AutoChest,true)
+                        local t0=os.clock()
+                        while state.flags.ChestWatch and state.flags.AutoChest and chest:IsDescendantOf(workspace) and os.clock()-t0<60 and not state.dead do task.wait(.5) end
+                        local looted=not chest:IsDescendantOf(workspace)
+                        pcall(state.toggleApply.AutoChest,false);state.chestBusy=false
+                        if not looted then state.chestSkip[chest]=os.clock() end
+                        watchInfo.Text=looted and ("Looted "..chest.Name..". Resuming.") or ("Could not reach "..chest.Name..". Skipped for 2 min.")
+                        if resume then pcall(state.toggleApply[resume],true) end
+                    else watchInfo.Text="Chest watch: on, no allowed chest nearby" end
+                    task.wait(2)
+                end
+                watching=false;state.chestBusy=false
+            end)
+        end)
     end
     local chestInfo=label(chestCard,"Stopped",70,C.muted,11)
     local function stopChest(reason)
@@ -1324,7 +1370,7 @@ local function boot()
     local function enforce()
         local keep=conductor.current and defs[conductor.current].flag
         for _,d in defs do
-            if d.flag~=keep and state.flags[d.flag] then
+            if d.flag~=keep and state.flags[d.flag] and not (d.flag=="AutoChest" and state.chestBusy) then
                 if not asked[d.flag] then
                     asked[d.flag]=true
                     local running=conductor.current and defs[conductor.current].title or "the plan"
@@ -1524,6 +1570,69 @@ local function boot()
             if module then local ok,result=pcall(require,module);if ok and type(result)=="table" and type(result.Attack)=="function" then state.combatController=result end end
         end
         state.doAttack(tool)
+    end
+    end
+    do
+    -- Auto skills: real key events through VirtualInputManager (verified to fire the game's own InvokeServer("Z"/"X", ...)).
+    -- Weapon rotation: each weapon/fruit has its own skills and cooldowns, so it equips each one whose keys are ready.
+    local skillsCard=card(automatic[3],"Skills (Z X C V) + rotation")
+    toggle(skillsCard,"Auto skills in combat","AutoSkills",function(on) if on then state.startSkills() end end)
+    toggle(skillsCard,"Rotate weapons for skills","SkillRotate")
+    state.skillKeys={Z=true,X=true,C=true,V=true}
+    for _,k in {"Z","X","C","V"} do
+        local b;b=button(skillsCard,"",function() state.skillKeys[k]=not state.skillKeys[k] end)
+        b.Size=UDim2.new(1,0,0,isTouch and 36 or 28)
+        task.spawn(function() while not state.dead do b.Text="Key "..k..": "..(state.skillKeys[k] and "USE" or "OFF");b.TextColor3=state.skillKeys[k] and C.accent or C.muted;task.wait(.5) end end)
+    end
+    local skillInfo=label(skillsCard,"Off",44,C.muted,11)
+    label(skillsCard,"Only fires while an enemy is within 30 studs. Locked or cooling-down keys are detected by energy use and retried later.",70,C.muted,11)
+    local lock={};local running=false
+    local function enemyNear(rp,range)
+        local folder=workspace:FindFirstChild("Enemies");if not folder then return false end
+        for _,m in folder:GetChildren() do
+            local h=m:FindFirstChildOfClass("Humanoid");local r=m:FindFirstChild("HumanoidRootPart")
+            if h and r and h.Health>0 and (r.Position-rp.Position).Magnitude<=range then return true end
+        end
+        return false
+    end
+    function state.startSkills()
+        if running then return end;running=true
+        task.spawn(function()
+            local vim=game:GetService("VirtualInputManager")
+            local function press(k) vim:SendKeyEvent(true,Enum.KeyCode[k],false,game);task.wait(.08);vim:SendKeyEvent(false,Enum.KeyCode[k],false,game) end
+            while state.flags.AutoSkills and not state.dead do
+                local acted=false
+                local rp=root();local ch,h=character();local energy=ch and ch:FindFirstChild("Energy")
+                if rp and ch and h and h.Health>0 and energy and enemyNear(rp,30) then
+                    state.energyMax=math.max(state.energyMax or 0,energy.Value)
+                    local list={}
+                    if state.flags.SkillRotate then
+                        for _,t in tools() do local w=t:GetAttribute("WeaponType");if w=="Melee" or w=="Sword" or w=="Gun" or w=="Demon Fruit" then table.insert(list,t) end end
+                    else local t=combatTool();if t then list[1]=t end end
+                    for _,t in list do
+                        if not state.flags.AutoSkills or h.Health<=0 then break end
+                        local ready={}
+                        for _,k in {"Z","X","C","V"} do if state.skillKeys[k] and (lock[t.Name..k] or 0)<=os.clock() then table.insert(ready,k) end end
+                        if #ready>0 and energy.Value>=.2*(state.energyMax or 1) then
+                            state.toolOverride=t
+                            if t.Parent~=ch then h:EquipTool(t) end
+                            task.wait(.3)
+                            for _,k in ready do
+                                if energy.Value<.15*(state.energyMax or 1) then break end
+                                local before=energy.Value;press(k);task.wait(.25)
+                                local used=energy.Value<before-1
+                                lock[t.Name..k]=os.clock()+(used and 5 or 14)
+                                skillInfo.Text=(used and "Used " or "No effect: ")..t.Name.." "..k
+                                acted=true;task.wait(.15)
+                            end
+                        end
+                    end
+                    state.toolOverride=nil
+                else skillInfo.Text=state.flags.AutoSkills and "Waiting for an enemy within 30 studs" or "Off" end
+                task.wait(acted and .3 or 1)
+            end
+            state.toolOverride=nil;running=false;skillInfo.Text="Off"
+        end)
     end
     end
     local elapsed=0
