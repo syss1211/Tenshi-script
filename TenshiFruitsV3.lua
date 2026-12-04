@@ -12,7 +12,7 @@ local function boot()
     assert(lp,"Run in a Roblox client")
     local env=getgenv and getgenv() or _G
     if env.__TenshiFruitsV2 then pcall(env.__TenshiFruitsV2.destroy) end
-    local state: {[string]: any}={dead=false,connections={},esp={},visual={},tween=nil,logs={},flags={Players=false,Enemies=false,Fruits=false,FruitNotify=true,NPCs=false,Chests=false,Boats=false,SeaBeasts=false,AutoChest=false,AutoQuest=false,AutoAura=false,AutoKen=false,AutoRace=false,AutoTransform=false,AutoStats=false,Fullbright=false,NoFog=false,FOV=false,AutoEquip=false,EnemyAssist=false},fov=80,toolIndex=1}
+    local state: {[string]: any}={dead=false,connections={},esp={},visual={},tween=nil,logs={},flags={Players=false,Enemies=false,Fruits=false,FruitNotify=true,MasteryGoal=false,NPCs=false,Chests=false,Boats=false,SeaBeasts=false,AutoChest=false,AutoQuest=false,AutoAura=false,AutoKen=false,AutoRace=false,AutoTransform=false,AutoStats=false,Fullbright=false,NoFog=false,FOV=false,AutoEquip=false,EnemyAssist=false},fov=80,toolIndex=1}
     env.__TenshiFruitsV2=state
     local function connect(signal,fn)
         local c=signal:Connect(fn);table.insert(state.connections,c);return c
@@ -142,6 +142,7 @@ local function boot()
         state.questGeneration=(state.questGeneration or 0)+1;state.questRequestPending=false;state.flags.EnemyAssist=false;state.flags.AutoQuest=false;if toggles.AutoQuest then toggles.AutoQuest() end;stopMovement();state.assistStatus=reason
         if toggles.EnemyAssist then toggles.EnemyAssist() end
         if reason then log(reason) end
+        if state.flags.MasteryGoal and state.stopMastery then task.defer(state.stopMastery,"Mastery stopped: "..tostring(reason)) end
     end
     local function updateAssist()
         if not state.flags.EnemyAssist then return end
@@ -517,7 +518,7 @@ local function boot()
             local rp=root();state.recoveryCFrame=state.savedRecoveryCFrame or (rp and rp.CFrame)
             if game.PlaceId~=2753915549 then disableAssist("This test supports the reported First Sea place only");return end
             state.assistStatus="Starting";log("Enemy assist enabled. It does not accept quests or bypass server movement/combat checks.")
-        else state.assistStatus="Stopped" end
+        else state.assistStatus="Stopped";if state.flags.MasteryGoal and state.stopMastery then task.defer(state.stopMastery,"Mastery stopped: enemy assist turned off") end end
     end
     toggle(assist,"Enemy assist (test)","EnemyAssist",configureAssist)
     button(assist,"Set recovery position here",function()
@@ -643,6 +644,67 @@ local function boot()
     local fovText=label(camera,"80 degrees",28,C.muted)
     button(camera,"Increase +5",function() state.fov=math.min(110,state.fov+5);fovText.Text=state.fov.." degrees";if state.flags.FOV and workspace.CurrentCamera then workspace.CurrentCamera.FieldOfView=state.fov end end)
     button(camera,"Decrease -5",function() state.fov=math.max(40,state.fov-5);fovText.Text=state.fov.." degrees";if state.flags.FOV and workspace.CurrentCamera then workspace.CurrentCamera.FieldOfView=state.fov end end)
+    -- Mastery: verified source = Tool's "Level" IntValue + "WeaponType" attribute. Reuses Enemy assist; no second combat loop.
+    local masteryPage=page("Mastery")
+    local mList=card(masteryPage[1],"Weapon mastery")
+    local mListText=label(mList,"Loading...",110,C.muted)
+    local mGoal=card(masteryPage[2],"Objective")
+    state.masteryTarget=100
+    local mSel=label(mGoal,"Weapon: none",28,C.muted)
+    local mTarget=label(mGoal,"Target mastery: 100",28,C.muted)
+    local mStatus=label(mGoal,"Stopped",44,C.muted,11)
+    local function masteryTools()
+        local list={}
+        for _,t in tools() do local lv=t:FindFirstChild("Level");if lv and lv:IsA("IntValue") then table.insert(list,t) end end
+        return list
+    end
+    local function refreshMastery()
+        local lines={}
+        for _,t in masteryTools() do table.insert(lines,t.Name.." ["..tostring(t:GetAttribute("WeaponType") or "?").."]  Lv "..t.Level.Value) end
+        mListText.Text=#lines==0 and "No weapon with mastery found" or table.concat(lines,"\n")
+        mSel.Text="Weapon: "..(state.masteryTool or "none")
+        mTarget.Text="Target mastery: "..state.masteryTarget
+    end
+    state.refreshMastery=refreshMastery
+    button(mGoal,"Select next weapon",function()
+        if state.flags.MasteryGoal then log("Stop the mastery objective before changing weapon");return end
+        local list=masteryTools();if #list==0 then log("No weapon with mastery found");return end
+        local i=0;for k,t in list do if t.Name==state.masteryTool then i=k end end
+        state.masteryTool=list[i%#list+1].Name;refreshMastery()
+    end)
+    button(mGoal,"Target +25",function() state.masteryTarget=math.min(600,state.masteryTarget+25);refreshMastery() end)
+    button(mGoal,"Target -25",function() state.masteryTarget=math.max(1,state.masteryTarget-25);refreshMastery() end)
+    local masteryConn
+    local function stopMastery(reason)
+        if masteryConn then masteryConn:Disconnect();masteryConn=nil end
+        if state.flags.MasteryGoal then state.flags.MasteryGoal=false;if toggles.MasteryGoal then toggles.MasteryGoal() end end
+        if state.flags.EnemyAssist then disableAssist(reason) end
+        mStatus.Text=reason;log(reason)
+    end
+    state.stopMastery=stopMastery
+    toggle(mGoal,"Mastery objective","MasteryGoal",function(on)
+        if not on then stopMastery("Mastery objective stopped");return end
+        local function refuse(msg) state.flags.MasteryGoal=false;task.defer(function() if toggles.MasteryGoal then toggles.MasteryGoal() end end);mStatus.Text=msg;log(msg) end
+        if state.flags.AutoQuest then refuse("Stop Auto level quests first (only one task may control combat)");return end
+        local tool;for _,t in masteryTools() do if t.Name==state.masteryTool then tool=t end end
+        if not tool then refuse("Select a weapon first");return end
+        if tool.Level.Value>=state.masteryTarget then refuse(tool.Name.." is already at mastery "..tool.Level.Value);return end
+        state.toolName=tool.Name
+        if not state.flags.EnemyAssist then state.flags.EnemyAssist=true;configureAssist(true);if toggles.EnemyAssist then toggles.EnemyAssist() end end
+        if not state.flags.EnemyAssist then refuse("Enemy assist could not start");return end
+        local lv=tool.Level
+        masteryConn=lv.Changed:Connect(function(v)
+            refreshMastery()
+            mStatus.Text=tool.Name..": "..v.." / "..state.masteryTarget
+            if v>=state.masteryTarget then stopMastery("Completed: "..tool.Name.." reached mastery "..v) end
+        end)
+        table.insert(state.connections,masteryConn)
+        mStatus.Text="Running: "..tool.Name.." "..lv.Value.." / "..state.masteryTarget
+        log("Mastery objective started: "..tool.Name.." to "..state.masteryTarget)
+    end)
+    local mInfo=card(masteryPage[3],"Notes")
+    label(mInfo,"Uses the Nearest enemy assist with the selected weapon, so target choice comes from the Automatic page. Stops when the weapon's real Level reaches the target. Fruit skill keys are not automated yet.",130,C.muted,11)
+    refreshMastery()
     -- Fruits: verified world spawn = Tool parented directly to Workspace with a Handle part and a "Fruit" model.
     local fruitsPage=page("Fruits")
     local fruitList=card(fruitsPage[1],"Fruits on map")
