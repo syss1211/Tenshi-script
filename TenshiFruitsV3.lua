@@ -1,8 +1,8 @@
 -- Tenshi Fruits V3 (versioned: see VERSION below): standalone client tools and runtime diagnostics.
 -- Gameplay automation is intentionally not claimed without verified integration.
 local function boot()
-    local VERSION="4.4"
-    local CHANGES="4.4  fruit priority over leveling, run order\n4.3  auto hit, fullbright/fog/FOV held on, icon drag fix\n4.2  auto save/load of preferences\n4.1  server hop + fruit hunt\n4.0  safe island travel (fly over, land on real ground)\n3.9  x hides to icon, unload in Settings, tab fixes\n3.8  floating launcher icon, mobile layout, anti-AFK\n3.7  travel speed control, fruit rarity\n3.6  fruit skill unlock levels\n3.5  saved mastery/boss targets\n3.4  auto collect fruit, tidier UI\n3.3  boss farming\n3.2  mastery\n3.1  fruits page"
+    local VERSION="5.0"
+    local CHANGES="5.0  Plan tab: progress + ordered master plan\n4.4  fruit priority over leveling, run order\n4.3  auto hit, fullbright/fog/FOV held on, icon drag fix\n4.2  auto save/load of preferences\n4.1  server hop + fruit hunt\n4.0  safe island travel (fly over, land on real ground)\n3.9  x hides to icon, unload in Settings, tab fixes\n3.8  floating launcher icon, mobile layout, anti-AFK\n3.7  travel speed control, fruit rarity\n3.6  fruit skill unlock levels\n3.5  saved mastery/boss targets\n3.4  auto collect fruit, tidier UI\n3.3  boss farming\n3.2  mastery\n3.1  fruits page"
     if not game:IsLoaded() then game.Loaded:Wait() end
     local Players=game:GetService("Players")
     local RunService=game:GetService("RunService")
@@ -1178,6 +1178,99 @@ local function boot()
         end end
         log("Listed "..count.." loaded NPC destinations")
     end)
+    do
+    -- Plan: user-ordered task list + master runner. Runs the first enabled task that is available, using the existing toggles.
+    local planPage=page("Plan")
+    local progress=card(planPage[1],"Progress")
+    local progInfo=label(progress,"Loading...",200,C.muted,11)
+    local planCard=card(planPage[2],"Run order (top runs first)")
+    local conductor={order={"Fruits","Level","Boss","Mastery"},enabled={Fruits=true,Level=true,Boss=false,Mastery=false},done={},current=nil}
+    state.plan=conductor
+    local function fruitsAvailable()
+        local cap=lp:FindFirstChild("Data") and lp.Data:FindFirstChild("FruitCap")
+        if cap and ownedFruitCount()>=cap.Value then return false end
+        for _,e in worldFruits() do if not state.fruitSkip[e.tool] then return true end end
+        return false
+    end
+    local defs={
+        Fruits={flag="AutoFruit",title="Collect fruits",avail=fruitsAvailable,cooldown=30},
+        Level={flag="AutoQuest",title="Level up (quests)",avail=function() return game.PlaceId==2753915549 end,cooldown=60},
+        Boss={flag="BossFarm",title="Boss farm",avail=function() return true end,cooldown=600},
+        Mastery={flag="MasteryGoal",title="Weapon mastery",avail=function() return true end,cooldown=600},
+    }
+    local rowsHolder=instance("Frame",{Size=UDim2.new(1,0,0,0),AutomaticSize=Enum.AutomaticSize.Y,BackgroundTransparency=1},planCard)
+    instance("UIListLayout",{Padding=UDim.new(0,5),SortOrder=Enum.SortOrder.LayoutOrder},rowsHolder)
+    local function rebuild()
+        for _,c in rowsHolder:GetChildren() do if c:IsA("Frame") then c:Destroy() end end
+        for i,k in conductor.order do
+            local row=instance("Frame",{Size=UDim2.new(1,0,0,isTouch and 40 or 32),BackgroundTransparency=1,LayoutOrder=i},rowsHolder)
+            local on=conductor.enabled[k]
+            local nb=button(row,i..". "..defs[k].title..(on and "  [ ON ]" or "  [ OFF ]"),function() conductor.enabled[k]=not conductor.enabled[k];rebuild() end)
+            nb.Size=UDim2.new(1,-72,1,0);nb.TextColor3=on and C.accent or C.muted
+            local function move(d) local j=i+d;if j<1 or j>#conductor.order then return end;conductor.order[i],conductor.order[j]=conductor.order[j],conductor.order[i];rebuild() end
+            local up=button(row,"^",function() move(-1) end);up.Size=UDim2.new(0,34,1,0);up.Position=UDim2.new(1,-70,0,0)
+            local dn=button(row,"v",function() move(1) end);dn.Size=UDim2.new(0,34,1,0);dn.Position=UDim2.new(1,-34,0,0)
+        end
+    end
+    function state.planApply(data)
+        if type(data)~="table" or type(data.order)~="table" then return end
+        local seen,order={},{}
+        for _,k in data.order do if defs[k] and not seen[k] then seen[k]=true;table.insert(order,k) end end
+        for k in defs do if not seen[k] then table.insert(order,k) end end
+        conductor.order=order
+        if type(data.enabled)=="table" then for k in defs do if type(data.enabled[k])=="boolean" then conductor.enabled[k]=data.enabled[k] end end end
+        rebuild()
+    end
+    local function tick()
+        local cur=conductor.current
+        if cur and not state.flags[defs[cur].flag] then conductor.done[cur]=os.clock();cur=nil;conductor.current=nil end
+        local chosen
+        for _,k in conductor.order do
+            if conductor.enabled[k] then
+                local d=defs[k];local cd=conductor.done[k]
+                if not (cd and os.clock()-cd<d.cooldown) and d.avail() then chosen=k;break end
+            end
+        end
+        if cur==chosen then return end
+        if cur then pcall(state.toggleApply[defs[cur].flag],false);conductor.current=nil end
+        if chosen then
+            pcall(state.toggleApply[defs[chosen].flag],true)
+            if state.flags[defs[chosen].flag] then conductor.current=chosen;log("Plan: now running "..defs[chosen].title) else conductor.done[chosen]=os.clock();log("Plan: "..defs[chosen].title.." could not start; retrying later") end
+        end
+    end
+    local running=false
+    toggle(planCard,"Master plan (run in this order)","Conductor",function(on)
+        if on then
+            table.clear(conductor.done)
+            if running then return end;running=true
+            task.spawn(function()
+                while state.flags.Conductor and not state.dead do pcall(tick);task.wait(3) end
+                running=false
+                if conductor.current then pcall(state.toggleApply[defs[conductor.current].flag],false);conductor.current=nil end
+            end)
+        end
+    end)
+    button(planCard,"Reset to recommended order",function() conductor.order={"Fruits","Level","Boss","Mastery"};conductor.enabled={Fruits=true,Level=true,Boss=false,Mastery=false};rebuild() end)
+    label(planCard,"A task above Level runs first whenever it is available (fruit on the map; boss/mastery until done). Tasks below Level never run because Level is always available.",100,C.muted,11)
+    rebuild()
+    local start={};local t0=os.clock()
+    task.spawn(function()
+        while not state.dead do
+            local data=lp:FindFirstChild("Data");local lines={}
+            if data then for _,key in {"Level","Exp","Beli"} do local v=data:FindFirstChild(key);local n=v and tonumber(v.Value)
+                if n then start[key]=start[key] or n;table.insert(lines,key..": "..n.." (+"..(n-start[key])..")") end end end
+            table.insert(lines,"Time: "..math.floor((os.clock()-t0)/60).." min")
+            table.insert(lines,"Fruits: "..#worldFruits().." on map · "..ownedFruitCount().." owned")
+            table.insert(lines,"Quest: "..tostring(state.questStatus or "stopped"))
+            if state.flags.BossFarm or state.bossKills>0 then table.insert(lines,"Boss kills: "..state.bossKills.."/"..state.bossKillsTarget) end
+            table.insert(lines,"Mastery goal: "..state.masteryTarget)
+            table.insert(lines,"")
+            table.insert(lines,state.flags.Conductor and ("Plan running: "..(conductor.current and defs[conductor.current].title or "waiting")) or "Plan: off")
+            progInfo.Text=table.concat(lines,"\n")
+            task.wait(1.5)
+        end
+    end)
+    end
     local settings=page("Settings")
     local config=card(settings[1],"Configuration")
     local configPath="TenshiFruitsV2-settings.json"
@@ -1186,7 +1279,7 @@ local function boot()
         local flags={};for _,k in safeKeys do flags[k]=state.flags[k]==true end
         local cam=workspace.CurrentCamera;local v=cam and cam.ViewportSize or Vector2.new(800,600);local pos=launcher.Position
         local p=Vector2.new(pos.X.Scale*v.X+pos.X.Offset,pos.Y.Scale*v.Y+pos.Y.Offset)
-        return Http:JSONEncode({version=2,fov=state.fov,toolName=state.toolName,targetName=state.targetName,statKey=state.statKey,masteryTarget=state.masteryTarget,bossKillsTarget=state.bossKillsTarget,speedMul=state.speedMul,flags=flags,rarity=state.fruitMinRarity,launcher={x=math.floor(p.X),y=math.floor(p.Y),size=state.launchSize}})
+        return Http:JSONEncode({version=2,fov=state.fov,toolName=state.toolName,targetName=state.targetName,statKey=state.statKey,masteryTarget=state.masteryTarget,bossKillsTarget=state.bossKillsTarget,speedMul=state.speedMul,flags=flags,plan=state.plan and {order=state.plan.order,enabled=state.plan.enabled} or nil,rarity=state.fruitMinRarity,launcher={x=math.floor(p.X),y=math.floor(p.Y),size=state.launchSize}})
     end
     button(config,"Save settings now",function()
         assert(type(writefile)=="function","File saving unavailable in this runtime")
@@ -1210,6 +1303,7 @@ local function boot()
             local v=data.flags[k];local apply=state.toggleApply[k]
             if type(v)=="boolean" and apply and (state.flags[k]==true)~=v then pcall(apply,v) end
         end end
+        if state.planApply then pcall(state.planApply,data.plan) end
         if type(data.rarity)=="number" and data.rarity==data.rarity then state.fruitMinRarity=math.clamp(math.floor(data.rarity),0,4);if minRarityButton then minRarityButton.Text="Notify from: "..rarityNames[state.fruitMinRarity+1] end end
         local l=data.launcher
         if type(l)=="table" and type(l.x)=="number" and type(l.y)=="number" then
