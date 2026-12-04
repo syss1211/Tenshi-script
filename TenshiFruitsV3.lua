@@ -1,8 +1,8 @@
 -- Tenshi Fruits V3 (versioned: see VERSION below): standalone client tools and runtime diagnostics.
 -- Gameplay automation is intentionally not claimed without verified integration.
 local function boot()
-    local VERSION="5.4"
-    local CHANGES="5.4  best weapon switching, chest type filter\n5.3  fix: leveling stopped itself (invalid weapon crashed CombatController)\n5.2  confirmation dialog on conflicts\n5.1  plan enforces one task at a time (fixes standing still)\n5.0  Plan tab: progress + ordered master plan\n4.4  fruit priority over leveling, run order\n4.3  auto hit, fullbright/fog/FOV held on, icon drag fix\n4.2  auto save/load of preferences\n4.1  server hop + fruit hunt\n4.0  safe island travel (fly over, land on real ground)\n3.9  x hides to icon, unload in Settings, tab fixes\n3.8  floating launcher icon, mobile layout, anti-AFK\n3.7  travel speed control, fruit rarity\n3.6  fruit skill unlock levels\n3.5  saved mastery/boss targets\n3.4  auto collect fruit, tidier UI\n3.3  boss farming\n3.2  mastery\n3.1  fruits page"
+    local VERSION="5.5"
+    local CHANGES="5.5  walks to enemy spawns when none is loaded\n5.4  best weapon switching, chest type filter\n5.3  fix: leveling stopped itself (invalid weapon crashed CombatController)\n5.2  confirmation dialog on conflicts\n5.1  plan enforces one task at a time (fixes standing still)\n5.0  Plan tab: progress + ordered master plan\n4.4  fruit priority over leveling, run order\n4.3  auto hit, fullbright/fog/FOV held on, icon drag fix\n4.2  auto save/load of preferences\n4.1  server hop + fruit hunt\n4.0  safe island travel (fly over, land on real ground)\n3.9  x hides to icon, unload in Settings, tab fixes\n3.8  floating launcher icon, mobile layout, anti-AFK\n3.7  travel speed control, fruit rarity\n3.6  fruit skill unlock levels\n3.5  saved mastery/boss targets\n3.4  auto collect fruit, tidier UI\n3.3  boss farming\n3.2  mastery\n3.1  fruits page"
     if not game:IsLoaded() then game.Loaded:Wait() end
     local Players=game:GetService("Players")
     local RunService=game:GetService("RunService")
@@ -271,7 +271,38 @@ local function boot()
             if oldHumanoid and oldHumanoid.Health<=0 and state.countedDefeat~=current then state.countedDefeat=current;state.session.defeatsObserved+=1 end
         end
         if not enemy then enemy,enemyRoot,enemyHumanoid,distance=nearestEnemy(workspace:FindFirstChild("Enemies"),rp.Position,state.targetName) end
-        if not enemy then stopMovement();state.assistStatus="Waiting for loaded "..state.targetName;state.assistTarget=nil;return end
+        if not enemy then
+            -- Enemies only exist near the player. If none is loaded for 6s, walk to the game's own spawn parts for that enemy (_WorldOrigin.EnemySpawns, named "<Name> [Lv. N]").
+            state.assistTarget=nil
+            local t0=os.clock();state.noEnemySince=state.noEnemySince or t0
+            local spawnsRoot=workspace:FindFirstChild("_WorldOrigin");local spawns=spawnsRoot and spawnsRoot:FindFirstChild("EnemySpawns")
+            local name=state.targetName
+            if t0-state.noEnemySince>=6 and spawns and name~="Any loaded enemy" then
+                local best,bd
+                for _,p in spawns:GetChildren() do
+                    if p:IsA("BasePart") and p.Name:sub(1,#name+2)==name.." [" and not (state.spawnVisited and state.spawnVisited[p]) then
+                        local d=(p.Position-rp.Position).Magnitude;if not bd or d<bd then best,bd=p,d end
+                    end
+                end
+                if not best then
+                    state.spawnVisited=nil;stopMovement();state.assistStatus="No spawn found for "..name..(spawns:FindFirstChild(name) and "" or " (waiting)")
+                elseif bd<25 then
+                    state.spawnVisited=state.spawnVisited or {};state.spawnVisited[best]=true;state.noEnemySince=t0-4;stopMovement()
+                    state.assistStatus="At "..name.." spawn; none here, trying the next"
+                else
+                    state.assistStatus="Moving to "..name.." spawn · "..math.floor(bd).." studs"
+                    if state.movementPurpose~="spawn" or not state.tween or state.tween.PlaybackState==Enum.PlaybackState.Completed then
+                        stopMovement();state.movementPurpose="spawn"
+                        state.tween=TweenService:Create(rp,TweenInfo.new(math.clamp(bd/(120*state.speedMul),.2,40),Enum.EasingStyle.Linear),{CFrame=CFrame.new(best.Position+Vector3.new(0,6,0))})
+                        state.tween:Play()
+                    end
+                end
+            else
+                stopMovement();state.assistStatus="Waiting for loaded "..name
+            end
+            return
+        end
+        state.noEnemySince=nil;state.spawnVisited=nil
         local now=os.clock()
         if state.assistTarget~=enemy then
             stopMovement();state.assistTarget=enemy;state.observedHealth=enemyHumanoid.Health;state.noDamageSeconds=0;state.lastDamageAt=now;state.lastProgressAt=now;state.previousDistance=distance
@@ -370,7 +401,8 @@ local function boot()
             local plan=state.activeQuestPlan;state.targetName=plan.target;state.questTravelling=false
             if state.recoveryPlanKey~=plan.key then state.recoveryPlanKey=plan.key;state.recoveryCFrame=state.savedRecoveryCFrame or CFrame.new(plan.position+Vector3.new(0,0,4)) end
             local enemy=nearestEnemy(workspace:FindFirstChild("Enemies"),rp.Position,plan.target)
-            if not enemy and (rp.Position-plan.position).Magnitude>40 then
+            local seekingSpawn=state.noEnemySince and os.clock()-state.noEnemySince>=6
+            if not enemy and not seekingSpawn and (rp.Position-plan.position).Magnitude>40 then
                 state.questTravelling=true;state.questStatus="Returning to quest area: "..plan.npc
                 if state.movementPurpose~="quest-area" or not state.tween or state.tween.PlaybackState==Enum.PlaybackState.Completed then
                     stopMovement();state.movementPurpose="quest-area"
@@ -379,7 +411,7 @@ local function boot()
                     state.tween:Play()
                 end
                 return
-            elseif state.movementPurpose=="quest-area" then stopMovement() end
+            elseif state.movementPurpose=="quest-area" and not seekingSpawn then stopMovement() end
             state.questStatus="Quest: "..plan.target.." · level "..plan.level
             return
         end
