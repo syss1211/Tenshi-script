@@ -686,7 +686,53 @@ function UI:destroy()   if self._gui then self._gui:Destroy() end    end
 --  BOOTSTRAP + MAIN
 -- ══════════════════════════════════════════════════════════════════
 
--- Idempotency teardown
+-- ══════════════════════════════════════════════════════════════════
+--  BOOT SPLASH (visible diagnostics)
+-- ══════════════════════════════════════════════════════════════════
+local function bootParent()
+    local lp = Players.LocalPlayer
+    if type(gethui) == "function" then
+        local ok, h = pcall(gethui) -- luacheck: ignore
+        if ok and h then return h end
+    end
+    local ok, cg = pcall(function() return game:GetService("CoreGui") end)
+    if ok and cg then return cg end
+    return lp:WaitForChild("PlayerGui")
+end
+
+local splash, splashLabel
+do
+    local ok = pcall(function()
+        local parent = bootParent()
+        local old = parent:FindFirstChild("TenshiFruitsBoot")
+        if old then old:Destroy() end
+        splash = Instance.new("ScreenGui")
+        splash.Name = "TenshiFruitsBoot"
+        splash.ResetOnSpawn = false
+        splash.DisplayOrder = 1000
+        local fr = Instance.new("Frame")
+        fr.Size = UDim2.new(0, 420, 0, 90)
+        fr.Position = UDim2.new(0.5, -210, 0, 20)
+        fr.BackgroundColor3 = Color3.fromRGB(22, 22, 26)
+        fr.BorderSizePixel = 0
+        fr.Parent = splash
+        splashLabel = Instance.new("TextLabel")
+        splashLabel.Size = UDim2.new(1, -16, 1, -8)
+        splashLabel.Position = UDim2.new(0, 8, 0, 4)
+        splashLabel.BackgroundTransparency = 1
+        splashLabel.TextColor3 = Color3.fromRGB(212, 175, 55)
+        splashLabel.TextWrapped = true
+        splashLabel.TextXAlignment = Enum.TextXAlignment.Left
+        splashLabel.TextYAlignment = Enum.TextYAlignment.Top
+        splashLabel.TextSize = 13
+        splashLabel.Text = "Tenshi Fruits: loading..."
+        splashLabel.Parent = fr
+        splash.Parent = parent
+    end)
+    if not ok then warn("[TenshiFruits] splash failed") end
+end
+
+local function main()-- Idempotency teardown
 if _G["__TenshiFruits_loaded__"] then
     local lp = Players.LocalPlayer
     local pg = lp:WaitForChild("PlayerGui")
@@ -710,7 +756,13 @@ end
 _G["__TenshiFruits_loaded__"] = true
 
 -- Executor capability detection
-local function probe(name) return type(getfenv()[name]) ~= "nil" end
+local function probe(name)
+    local ok, env = pcall(function() return getfenv() end)
+    if ok and type(env) == "table" and env[name] ~= nil then return true end
+    local ok2, genv = pcall(function() return getgenv() end) -- luacheck: ignore
+    if ok2 and type(genv) == "table" and genv[name] ~= nil then return true end
+    return false
+end
 local caps = {
     readfile  = probe("readfile") and probe("writefile") and probe("isfile"),
     drawing   = probe("Drawing"),
@@ -811,3 +863,17 @@ task.spawn(function()
 end)
 
 diag:info("Loader", "Phase 2 ready. Supply runtime dump to unlock features.")
+
+end
+
+local ok, err = xpcall(main, function(e) return tostring(e) .. "\n" .. debug.traceback() end)
+if not ok then
+    warn("[TenshiFruits] FATAL: " .. tostring(err))
+    _G["__TenshiFruits_loaded__"] = nil
+    if splashLabel then
+        splashLabel.TextColor3 = Color3.fromRGB(255, 90, 90)
+        splashLabel.Text = "Tenshi Fruits ERROR:\n" .. tostring(err):sub(1, 400)
+    end
+else
+    if splash then splash:Destroy() end
+end
