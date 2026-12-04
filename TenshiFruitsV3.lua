@@ -1,7 +1,7 @@
 -- Tenshi Fruits V3 (versioned: see VERSION below): standalone client tools and runtime diagnostics.
 -- Gameplay automation is intentionally not claimed without verified integration.
 local function boot()
-    local VERSION="5.14-dev"
+    local VERSION="5.15-dev"
     local CHANGES="5.13  heal hovering above enemies\n5.12  respawn resets combat state, safer retreat spot\n5.11  heal nearby instead of walking back to the quest\n5.10  confirm dialog times out, plan adopts running task\n5.9  boss/mastery pause leveling then resume, skills only on ground\n5.8  no walking back to quest NPC mid-quest\n5.7  auto skills + weapon rotation\n5.6  chest watch (grabs chests during leveling)\n5.5  walks to enemy spawns when none is loaded\n5.4  best weapon switching, chest type filter\n5.3  fix: leveling stopped itself (invalid weapon crashed CombatController)\n5.2  confirmation dialog on conflicts\n5.1  plan enforces one task at a time (fixes standing still)\n5.0  Plan tab: progress + ordered master plan\n4.4  fruit priority over leveling, run order\n4.3  auto hit, fullbright/fog/FOV held on, icon drag fix\n4.2  auto save/load of preferences\n4.1  server hop + fruit hunt\n4.0  safe island travel (fly over, land on real ground)\n3.9  x hides to icon, unload in Settings, tab fixes\n3.8  floating launcher icon, mobile layout, anti-AFK\n3.7  travel speed control, fruit rarity\n3.6  fruit skill unlock levels\n3.5  saved mastery/boss targets\n3.4  auto collect fruit, tidier UI\n3.3  boss farming\n3.2  mastery\n3.1  fruits page"
     if not game:IsLoaded() then game.Loaded:Wait() end
     local Players=game:GetService("Players")
@@ -16,7 +16,7 @@ local function boot()
     if env.__TenshiFruitsV2 then pcall(env.__TenshiFruitsV2.destroy) end
     local state: {[string]: any}={dead=false,connections={},esp={},visual={},tween=nil,logs={},flags={Players=false,Enemies=false,Fruits=false,FruitNotify=true,MasteryGoal=false,AutoFruit=false,BossFarm=false,BossAllowHigher=false,NPCs=false,Chests=false,Boats=false,SeaBeasts=false,AutoChest=false,AutoQuest=false,AutoAura=false,AutoKen=false,AutoRace=false,AutoTransform=false,AutoStats=false,Fullbright=false,NoFog=false,FOV=false,AutoEquip=false,EnemyAssist=false},fov=80,toolIndex=1,speedMul=1,fruitMinRarity=0}
     env.__TenshiFruitsV2=state
-    state.combat={safe=true,escape=.5,returnHealth=.9,height=503,delay=.15,timeout=20}
+    state.combat={safe=true,escape=.5,returnHealth=.9,height=503,delay=.05,timeout=20,distance=14,hold=0}
     local function connect(signal,fn)
         local c=signal:Connect(fn);table.insert(state.connections,c);return c
     end
@@ -350,14 +350,14 @@ local function boot()
             stopMovement();state.assistTarget=enemy;state.observedHealth=enemyHumanoid.Health;state.noDamageSeconds=0;state.lastDamageAt=now;state.lastProgressAt=now;state.previousDistance=distance
         end
         equip()
-        if distance>4.5 then
+        if distance>state.combat.distance then
             state.inAttackRange=false
             state.assistStatus="Moving to "..enemy.Name.." · "..math.floor(distance).." studs"
             if distance<(state.previousDistance or distance)-2 then state.lastProgressAt=now;state.previousDistance=distance end
             if now-(state.lastProgressAt or now)>12 then disableAssist("Stopped: movement not progressing or rejected by server");return end
             if not state.tween or state.moveTarget~=enemyRoot or not state.moveGoal or (enemyRoot.Position-state.moveGoal).Magnitude>8 then
                 stopMovement();state.moveTarget=enemyRoot;state.moveGoal=enemyRoot.Position
-                local goal=enemyRoot.CFrame*CFrame.new(0,0,3)
+                local goal=enemyRoot.CFrame*CFrame.new(0,0,math.max(2,state.combat.distance-1))
                 state.tween=TweenService:Create(rp,TweenInfo.new(math.clamp(distance/(120*state.speedMul),.15,8),Enum.EasingStyle.Linear),{CFrame=goal})
                 state.tween:Play()
             end
@@ -1512,14 +1512,23 @@ local function boot()
     numberSetting(safety,"Return Health %",90,2,100,function(v)state.combat.returnHealth=math.max(v/100,state.combat.escape+.01) end)
     numberSetting(safety,"Escape Height (studs)",503,10,600,function(v)state.combat.height=v end)
     label(safety,"Used by Enemy Assist. Server movement limits still apply.",40,C.muted)
-    local attacks=card(combatPage[2],"Attack settings")
-    numberSetting(attacks,"Attack Delay (seconds)",.15,.05,2,function(v)state.combat.delay=v end)
+    local attacks=card(combatPage[2],"Auto Attack")
+    toggle(attacks,"Auto Attack (nearby enemies)","AutoHit")
+    numberSetting(attacks,"Attack Delay (seconds)",.05,.05,2,function(v)state.combat.delay=v end)
+    numberSetting(attacks,"Hold Skill (seconds)",0,0,5,function(v)state.combat.hold=v end)
+    numberSetting(attacks,"Attack Distance (studs)",14,3,40,function(v)state.combat.distance=v;state.hitRange=v;state.moveGoal=nil end)
     numberSetting(attacks,"Attack Timeout (seconds)",20,5,120,function(v)state.combat.timeout=v end)
     label(attacks,"Request interval only; actual damage follows game cooldowns.",40,C.muted)
     local playerPage=page("Player")
     local movement=card(playerPage[1],"Movement")
     local originals=setmetatable({},{__mode="k"})
+    local speedAttributes=setmetatable({},{__mode="k"})
+    local function restoreSpeedAttributes()
+        for ch,record in speedAttributes do pcall(function()ch:SetAttribute("IgnoreWalkSpeed",record.value) end);speedAttributes[ch]=nil end
+    end
     local playerValues={WalkSpeed=32,JumpPower=89}
+    local watchedHumanoid
+    local speedChanged
     local function remember(object,key)
         local values=originals[object];if not values then values={};originals[object]=values end
         if values[key]==nil then values[key]=object[key] end
@@ -1528,19 +1537,31 @@ local function boot()
         for object,values in originals do if values[key]~=nil then pcall(function()object[key]=values[key] end);values[key]=nil end end
     end
     for _,key in {"WalkSpeed","JumpPower"} do
-        toggle(movement,"Custom "..key,key,function(on)if not on then restore(key);if key=="JumpPower" then restore("UseJumpPower") end end end)
+        toggle(movement,"Custom "..key,key,function(on)if not on then restore(key);if key=="WalkSpeed" then restoreSpeedAttributes() end;if key=="JumpPower" then restore("UseJumpPower") end end end)
         numberSetting(movement,key,playerValues[key],0,key=="WalkSpeed" and 150 or 200,function(v)playerValues[key]=v end)
     end
     toggle(movement,"Noclip","Noclip",function(on)if not on then restore("CanCollide") end end)
     connect(RunService.Stepped,function()
         local ch=lp.Character;local h=ch and ch:FindFirstChildOfClass("Humanoid")
+        if not state.flags.WalkSpeed then restoreSpeedAttributes() end
         if h then
+            if watchedHumanoid~=h then
+                if speedChanged then speedChanged:Disconnect() end
+                watchedHumanoid=h
+                speedChanged=h:GetPropertyChangedSignal("WalkSpeed"):Connect(function()
+                    if not state.dead and state.flags.WalkSpeed and h.WalkSpeed~=playerValues.WalkSpeed then h.WalkSpeed=playerValues.WalkSpeed end
+                end)
+            end
+            if state.flags.WalkSpeed then
+                if not speedAttributes[ch] then speedAttributes[ch]={value=ch:GetAttribute("IgnoreWalkSpeed")} end
+                ch:SetAttribute("IgnoreWalkSpeed",true)
+            end
             for _,key in {"WalkSpeed","JumpPower","CanCollide"} do local flag=key=="CanCollide" and "Noclip" or key;if not state.flags[flag] then restore(key);if key=="JumpPower" then restore("UseJumpPower") end end end
             for key,value in playerValues do if state.flags[key] then remember(h,key);h[key]=value;if key=="JumpPower" then remember(h,"UseJumpPower");h.UseJumpPower=true end end end
             if state.flags.Noclip then for _,part in ch:GetDescendants() do if part:IsA("BasePart") then remember(part,"CanCollide");part.CanCollide=false end end end
         end
     end)
-    table.insert(state.connections,{Disconnect=function()for _,key in {"WalkSpeed","JumpPower","UseJumpPower","CanCollide"} do restore(key) end end})
+    table.insert(state.connections,{Disconnect=function()if speedChanged then speedChanged:Disconnect() end;restoreSpeedAttributes();for _,key in {"WalkSpeed","JumpPower","UseJumpPower","CanCollide"} do restore(key) end end})
     local race=card(playerPage[2],"Race abilities")
     button(race,"Open existing Race controls",function()show("Automatic") end)
     label(race,"Auto V3 / V4 controls remain in Automatic. Unlock requirements apply.",50,C.muted)
@@ -1692,7 +1713,7 @@ local function boot()
         if f.NoFog and Lighting.FogEnd<1e6 then Lighting.FogStart=1e6;Lighting.FogEnd=1e6+1 end
         if f.FOV then local cam=workspace.CurrentCamera;if cam and cam.FieldOfView~=state.fov then cam.FieldOfView=state.fov end end
     end)
-    state.hitRange=15
+    state.hitRange=state.combat.distance
     function state.updateAutoHit()
         if not state.flags.AutoHit or state.flags.EnemyAssist then return end
         local rp=root();local ch=lp.Character;local folder=workspace:FindFirstChild("Enemies");if not rp or not ch or not folder then return end
@@ -1701,7 +1722,7 @@ local function boot()
             local h=m:FindFirstChildOfClass("Humanoid");local r=m:FindFirstChild("HumanoidRootPart")
             if h and r and h.Health>0 then local d=(r.Position-rp.Position).Magnitude;if d<=state.hitRange and (not bestDist or d<bestDist) then best,bestDist=r,d end end
         end
-        state.hitStatus=best and ("Hitting "..best.Parent.Name.." · "..math.floor(bestDist).." studs") or ("No enemy within "..state.hitRange.." studs")
+        state.hitStatus=best and ("Attack requested: "..best.Parent.Name.." · "..math.floor(bestDist).." studs") or ("No enemy within "..state.hitRange.." studs")
         if not best then return end
         local tool=equip();if not tool or tool.Parent~=ch then return end
         local target=Vector3.new(best.Position.X,rp.Position.Y,best.Position.Z)
@@ -1742,7 +1763,14 @@ local function boot()
         if running then return end;running=true
         task.spawn(function()
             local vim=game:GetService("VirtualInputManager")
-            local function press(k) vim:SendKeyEvent(true,Enum.KeyCode[k],false,game);task.wait(.08);vim:SendKeyEvent(false,Enum.KeyCode[k],false,game) end
+            local function press(k)
+                state.heldSkill=k
+                vim:SendKeyEvent(true,Enum.KeyCode[k],false,game)
+                local untilTime=os.clock()+state.combat.hold
+                repeat task.wait() until os.clock()>=untilTime or state.dead or not state.flags.AutoSkills
+                vim:SendKeyEvent(false,Enum.KeyCode[k],false,game);state.heldSkill=nil
+            end
+            table.insert(state.connections,{Disconnect=function()if state.heldSkill then pcall(function()vim:SendKeyEvent(false,Enum.KeyCode[state.heldSkill],false,game) end);state.heldSkill=nil end end})
             while state.flags.AutoSkills and not state.dead do
                 local acted=false
                 local rp=root();local ch,h=character();local energy=ch and ch:FindFirstChild("Energy")
@@ -1780,9 +1808,16 @@ local function boot()
     end
     end
     local elapsed=0
+    state.attackElapsed=0
     connect(RunService.Heartbeat,function(dt)
         if state.dead then return end
-        elapsed+=dt;if elapsed<.2 then return end;state.controllerDelta=elapsed;elapsed=0
+        state.attackElapsed+=dt
+        if state.attackElapsed>=state.combat.delay then
+            state.controllerDelta=state.attackElapsed;state.attackElapsed=0
+            local ok,err=pcall(function()updateAssist();state.updateAutoHit() end)
+            if not ok then log(err) end
+        end
+        elapsed+=dt;if elapsed<.2 then return end;elapsed=0
         if state.anchoredByUs and not state.recovering then state.unanchor() end
         local success,err=pcall(function()
             local cam=workspace.CurrentCamera
@@ -1812,7 +1847,7 @@ local function boot()
             serverInfo.Text=((game.PlaceId==2753915549 or game.PlaceId==85211729168715) and "Map: First Sea\n" or "").."Place: "..game.PlaceId.."\nPlayers: "..#Players:GetPlayers().."\nJob: "..game.JobId
             local t=selectedTool();weaponText.Text="Selected: "..(t and t.Name or "None")
             if state.flags.AutoEquip then equip() end
-            updateQuest();questInfo.Text=state.questStatus or "Stopped";updateAssist();assistInfo.Text=state.assistStatus;state.updateAutoHit();if state.hitLabel then state.hitLabel.Text=state.flags.AutoHit and (state.hitStatus or "Waiting") or "Off" end;updateChest();updateAbilities();updateStats()
+            updateQuest();questInfo.Text=state.questStatus or "Stopped";assistInfo.Text=state.assistStatus;if state.hitLabel then state.hitLabel.Text=state.flags.AutoHit and (state.hitStatus or "Waiting") or "Off" end;updateChest();updateAbilities();updateStats()
             if lp.Character then
                 abilityInfo.Text="Aura: "..(abilityOwned("AutoAura") and "learned" or "locked").." | Ken: "..(abilityOwned("AutoKen") and "learned" or "locked").."\nRace ability: "..(abilityOwned("AutoRace") and "unlocked" or "locked").."\nTransformation: "..(abilityOwned("AutoTransform") and "unlocked" or "locked")
             end
