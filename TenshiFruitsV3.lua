@@ -1,8 +1,8 @@
 -- Tenshi Fruits V3 (versioned: see VERSION below): standalone client tools and runtime diagnostics.
 -- Gameplay automation is intentionally not claimed without verified integration.
 local function boot()
-    local VERSION="5.15-dev"
-    local CHANGES="5.13  heal hovering above enemies\n5.12  respawn resets combat state, safer retreat spot\n5.11  heal nearby instead of walking back to the quest\n5.10  confirm dialog times out, plan adopts running task\n5.9  boss/mastery pause leveling then resume, skills only on ground\n5.8  no walking back to quest NPC mid-quest\n5.7  auto skills + weapon rotation\n5.6  chest watch (grabs chests during leveling)\n5.5  walks to enemy spawns when none is loaded\n5.4  best weapon switching, chest type filter\n5.3  fix: leveling stopped itself (invalid weapon crashed CombatController)\n5.2  confirmation dialog on conflicts\n5.1  plan enforces one task at a time (fixes standing still)\n5.0  Plan tab: progress + ordered master plan\n4.4  fruit priority over leveling, run order\n4.3  auto hit, fullbright/fog/FOV held on, icon drag fix\n4.2  auto save/load of preferences\n4.1  server hop + fruit hunt\n4.0  safe island travel (fly over, land on real ground)\n3.9  x hides to icon, unload in Settings, tab fixes\n3.8  floating launcher icon, mobile layout, anti-AFK\n3.7  travel speed control, fruit rarity\n3.6  fruit skill unlock levels\n3.5  saved mastery/boss targets\n3.4  auto collect fruit, tidier UI\n3.3  boss farming\n3.2  mastery\n3.1  fruits page"
+    local VERSION="5.16-dev"
+    local CHANGES="5.16  verified ranged NPC hit registration; follow target from above\n5.15  WalkSpeed movement-controller fix, attack distance and hold skill\n5.14  sidebar and collapsible cards\n5.13  heal hovering above enemies\n5.12  respawn resets combat state, safer retreat spot\n5.11  heal nearby instead of walking back to the quest\n5.10  confirm dialog times out, plan adopts running task\n5.9  boss/mastery pause leveling then resume, skills only on ground\n5.8  no walking back to quest NPC mid-quest\n5.7  auto skills + weapon rotation\n5.6  chest watch (grabs chests during leveling)\n5.5  walks to enemy spawns when none is loaded\n5.4  best weapon switching, chest type filter\n5.3  fix: leveling stopped itself (invalid weapon crashed CombatController)\n5.2  confirmation dialog on conflicts\n5.1  plan enforces one task at a time (fixes standing still)\n5.0  Plan tab: progress + ordered master plan\n4.4  fruit priority over leveling, run order\n4.3  auto hit, fullbright/fog/FOV held on, icon drag fix\n4.2  auto save/load of preferences\n4.1  server hop + fruit hunt\n4.0  safe island travel (fly over, land on real ground)\n3.9  x hides to icon, unload in Settings, tab fixes\n3.8  floating launcher icon, mobile layout, anti-AFK\n3.7  travel speed control, fruit rarity\n3.6  fruit skill unlock levels\n3.5  saved mastery/boss targets\n3.4  auto collect fruit, tidier UI\n3.3  boss farming\n3.2  mastery\n3.1  fruits page"
     if not game:IsLoaded() then game.Loaded:Wait() end
     local Players=game:GetService("Players")
     local RunService=game:GetService("RunService")
@@ -16,7 +16,7 @@ local function boot()
     if env.__TenshiFruitsV2 then pcall(env.__TenshiFruitsV2.destroy) end
     local state: {[string]: any}={dead=false,connections={},esp={},visual={},tween=nil,logs={},flags={Players=false,Enemies=false,Fruits=false,FruitNotify=true,MasteryGoal=false,AutoFruit=false,BossFarm=false,BossAllowHigher=false,NPCs=false,Chests=false,Boats=false,SeaBeasts=false,AutoChest=false,AutoQuest=false,AutoAura=false,AutoKen=false,AutoRace=false,AutoTransform=false,AutoStats=false,Fullbright=false,NoFog=false,FOV=false,AutoEquip=false,EnemyAssist=false},fov=80,toolIndex=1,speedMul=1,fruitMinRarity=0}
     env.__TenshiFruitsV2=state
-    state.combat={safe=true,escape=.5,returnHealth=.9,height=503,delay=.05,timeout=20,distance=14,hold=0}
+    state.combat={safe=true,escape=.5,returnHealth=.9,height=503,delay=.05,timeout=20,distance=14,hold=0,above=true}
     local function connect(signal,fn)
         local c=signal:Connect(fn);table.insert(state.connections,c);return c
     end
@@ -181,11 +181,31 @@ local function boot()
         if k then task.defer(function() pcall(state.toggleApply[k],true);log("Leveling resumed") end) end
     end
     state.badTool={}
-    function state.doAttack(tool)
+    function state.doAttack(tool,enemy)
         if tool:GetAttribute("WeaponType")=="Demon Fruit" then tool:Activate();return end
         if state.combatController and not state.badTool[tool.Name] then
             local ok,err=pcall(state.combatController.Attack,state.combatController,tool)
-            if ok then return end
+            if ok then
+                local folder=workspace:FindFirstChild("Enemies")
+                local er=enemy and enemy:FindFirstChild("HumanoidRootPart")
+                local eh=enemy and enemy:FindFirstChildOfClass("Humanoid")
+                local ch=lp.Character;local rp=ch and ch:FindFirstChild("HumanoidRootPart")
+                local kind=tool:GetAttribute("WeaponType")
+                if folder and enemy and enemy:IsDescendantOf(folder) and er and eh and eh.Health>0 and rp and (er.Position-rp.Position).Magnitude<=math.min(state.combat.distance+1,30) and (kind=="Melee" or kind=="Sword") then
+                    local success,message=pcall(function()
+                        if not state.rangedTransport then
+                            local rs=game:GetService("ReplicatedStorage")
+                            local global=require(rs.Global)
+                            assert(type(global.SendHitsToServer)=="function","Hit transport unavailable")
+                            state.rangedTransport={attack=require(rs.Modules.Net):RemoteEvent("RegisterAttack"),send=global.SendHitsToServer}
+                        end
+                        state.rangedTransport.attack:FireServer(state.combat.delay)
+                        state.rangedTransport.send(enemy:FindFirstChild("Head") or er,{})
+                    end)
+                    if not success and os.clock()-(state.lastHitError or 0)>5 then state.lastHitError=os.clock();log("Ranged hit: "..tostring(message)) end
+                end
+                return
+            end
             state.badTool[tool.Name]=true;log("CombatController rejected '"..tool.Name.."': "..tostring(err):sub(1,70)..". Using plain activation.")
         end
         tool:Activate()
@@ -357,12 +377,16 @@ local function boot()
             if now-(state.lastProgressAt or now)>12 then disableAssist("Stopped: movement not progressing or rejected by server");return end
             if not state.tween or state.moveTarget~=enemyRoot or not state.moveGoal or (enemyRoot.Position-state.moveGoal).Magnitude>8 then
                 stopMovement();state.moveTarget=enemyRoot;state.moveGoal=enemyRoot.Position
-                local goal=enemyRoot.CFrame*CFrame.new(0,0,math.max(2,state.combat.distance-1))
+                local goal=state.combat.above and CFrame.new(enemyRoot.Position+Vector3.new(0,math.max(3,state.combat.distance-1),0)) or enemyRoot.CFrame*CFrame.new(0,0,math.max(2,state.combat.distance-1))
                 state.tween=TweenService:Create(rp,TweenInfo.new(math.clamp(distance/(120*state.speedMul),.15,8),Enum.EasingStyle.Linear),{CFrame=goal})
                 state.tween:Play()
             end
         else
             stopMovement();state.previousDistance=distance;state.lastProgressAt=now
+            if state.combat.above then
+                rp.AssemblyLinearVelocity=Vector3.zero
+                rp.CFrame=CFrame.lookAt(enemyRoot.Position+Vector3.new(0,math.max(3,state.combat.distance-1),0),enemyRoot.Position)
+            end
             state.inAttackRange=true
             state.assistStatus="Tool activation: "..enemy.Name.." · HP "..math.ceil(enemyHumanoid.Health)
             if enemyHumanoid.Health<(state.observedHealth or enemyHumanoid.Health) then
@@ -389,7 +413,7 @@ local function boot()
                         local module=controllers and controllers:FindFirstChild("CombatController")
                         if module then local ok,result=pcall(require,module);if ok and type(result)=="table" and type(result.Attack)=="function" then state.combatController=result end end
                     end
-                    state.doAttack(tool)
+                    state.doAttack(tool,enemy)
                 end
             end
         end
@@ -1514,11 +1538,12 @@ local function boot()
     label(safety,"Used by Enemy Assist. Server movement limits still apply.",40,C.muted)
     local attacks=card(combatPage[2],"Auto Attack")
     toggle(attacks,"Auto Attack (nearby enemies)","AutoHit")
+    button(attacks,"Follow target from above (Enemy Assist)",function()state.combat.above=not state.combat.above;log("Above-target positioning: "..tostring(state.combat.above)) end)
     numberSetting(attacks,"Attack Delay (seconds)",.05,.05,2,function(v)state.combat.delay=v end)
     numberSetting(attacks,"Hold Skill (seconds)",0,0,5,function(v)state.combat.hold=v end)
     numberSetting(attacks,"Attack Distance (studs)",14,3,40,function(v)state.combat.distance=v;state.hitRange=v;state.moveGoal=nil end)
     numberSetting(attacks,"Attack Timeout (seconds)",20,5,120,function(v)state.combat.timeout=v end)
-    label(attacks,"Request interval only; actual damage follows game cooldowns.",40,C.muted)
+    label(attacks,"Melee hit registration tested at 14 studs; Sword not separately tested. Auto Attack stays in place; Enemy Assist approaches and follows above. Damage rate remains server-controlled.",65,C.muted)
     local playerPage=page("Player")
     local movement=card(playerPage[1],"Movement")
     local originals=setmetatable({},{__mode="k"})
@@ -1720,7 +1745,7 @@ local function boot()
         local best,bestDist
         for _,m in folder:GetChildren() do
             local h=m:FindFirstChildOfClass("Humanoid");local r=m:FindFirstChild("HumanoidRootPart")
-            if h and r and h.Health>0 then local d=(r.Position-rp.Position).Magnitude;if d<=state.hitRange and (not bestDist or d<bestDist) then best,bestDist=r,d end end
+            if h and r and h.Health>0 then local d=(r.Position-rp.Position).Magnitude;if d<=state.hitRange+.1 and (not bestDist or d<bestDist) then best,bestDist=r,d end end
         end
         state.hitStatus=best and ("Attack requested: "..best.Parent.Name.." · "..math.floor(bestDist).." studs") or ("No enemy within "..state.hitRange.." studs")
         if not best then return end
@@ -1733,7 +1758,7 @@ local function boot()
             local module=controllers and controllers:FindFirstChild("CombatController")
             if module then local ok,result=pcall(require,module);if ok and type(result)=="table" and type(result.Attack)=="function" then state.combatController=result end end
         end
-        state.doAttack(tool)
+        state.doAttack(tool,best.Parent)
     end
     end
     do
@@ -1933,7 +1958,7 @@ local function boot()
         status=function()
             local ch,h=character();local rp=root();local data=lp:FindFirstChild("Data");local values={}
             if data then for _,key in {"Level","Exp","Beli"} do local v=data:FindFirstChild(key);values[key]=v and tonumber(v.Value) end end
-            return {version="2.4",enabled=state.flags.EnemyAssist,target=state.targetName,status=state.assistStatus,
+            return {version=VERSION,enabled=state.flags.EnemyAssist,target=state.targetName,status=state.assistStatus,
                 health=h and h.Health,maxHealth=h and h.MaxHealth,position=rp and {x=rp.Position.X,y=rp.Position.Y,z=rp.Position.Z},
                 session=table.clone(state.session),playerData=values,quest={enabled=state.flags.AutoQuest,status=state.questStatus,active=state.activeQuestPlan and state.activeQuestPlan.key,pending=state.pendingQuestPlan and state.pendingQuestPlan.key},chest={enabled=state.flags.AutoChest,status=chestInfo.Text}}
         end,
@@ -1966,3 +1991,5 @@ if not ok then
     if old and old.destroy then pcall(old.destroy) elseif old and old.gui then pcall(function() old.gui:Destroy() end) end
     warn("[Tenshi V2] Startup error:\n"..tostring(err))
 end
+
+
