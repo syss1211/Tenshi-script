@@ -1,8 +1,8 @@
 -- Tenshi Fruits V3 (versioned: see VERSION below): standalone client tools and runtime diagnostics.
 -- Gameplay automation is intentionally not claimed without verified integration.
 local function boot()
-    local VERSION="5.7"
-    local CHANGES="5.7  auto skills + weapon rotation\n5.6  chest watch (grabs chests during leveling)\n5.5  walks to enemy spawns when none is loaded\n5.4  best weapon switching, chest type filter\n5.3  fix: leveling stopped itself (invalid weapon crashed CombatController)\n5.2  confirmation dialog on conflicts\n5.1  plan enforces one task at a time (fixes standing still)\n5.0  Plan tab: progress + ordered master plan\n4.4  fruit priority over leveling, run order\n4.3  auto hit, fullbright/fog/FOV held on, icon drag fix\n4.2  auto save/load of preferences\n4.1  server hop + fruit hunt\n4.0  safe island travel (fly over, land on real ground)\n3.9  x hides to icon, unload in Settings, tab fixes\n3.8  floating launcher icon, mobile layout, anti-AFK\n3.7  travel speed control, fruit rarity\n3.6  fruit skill unlock levels\n3.5  saved mastery/boss targets\n3.4  auto collect fruit, tidier UI\n3.3  boss farming\n3.2  mastery\n3.1  fruits page"
+    local VERSION="5.9"
+    local CHANGES="5.9  boss/mastery pause leveling then resume, skills only on ground\n5.8  no walking back to quest NPC mid-quest\n5.7  auto skills + weapon rotation\n5.6  chest watch (grabs chests during leveling)\n5.5  walks to enemy spawns when none is loaded\n5.4  best weapon switching, chest type filter\n5.3  fix: leveling stopped itself (invalid weapon crashed CombatController)\n5.2  confirmation dialog on conflicts\n5.1  plan enforces one task at a time (fixes standing still)\n5.0  Plan tab: progress + ordered master plan\n4.4  fruit priority over leveling, run order\n4.3  auto hit, fullbright/fog/FOV held on, icon drag fix\n4.2  auto save/load of preferences\n4.1  server hop + fruit hunt\n4.0  safe island travel (fly over, land on real ground)\n3.9  x hides to icon, unload in Settings, tab fixes\n3.8  floating launcher icon, mobile layout, anti-AFK\n3.7  travel speed control, fruit rarity\n3.6  fruit skill unlock levels\n3.5  saved mastery/boss targets\n3.4  auto collect fruit, tidier UI\n3.3  boss farming\n3.2  mastery\n3.1  fruits page"
     if not game:IsLoaded() then game.Loaded:Wait() end
     local Players=game:GetService("Players")
     local RunService=game:GetService("RunService")
@@ -154,6 +154,19 @@ local function boot()
             return best
         end
         return t
+    end
+    -- Pause/resume leveling around a higher-priority task (boss, mastery) instead of refusing to start it.
+    function state.pauseLevel()
+        if state.pausedLevel then return end
+        -- Turning leveling off makes Enemy assist's off-hook stop a running mastery/boss; hide those flags while pausing.
+        local m,b=state.flags.MasteryGoal,state.flags.BossFarm;state.flags.MasteryGoal=false;state.flags.BossFarm=false
+        if state.flags.AutoQuest then state.pausedLevel="AutoQuest";pcall(state.toggleApply.AutoQuest,false);log("Leveling paused")
+        elseif state.flags.EnemyAssist then state.pausedLevel="EnemyAssist";pcall(state.toggleApply.EnemyAssist,false);log("Enemy assist paused") end
+        state.flags.MasteryGoal=m;state.flags.BossFarm=b
+    end
+    function state.resumeLevel()
+        local k=state.pausedLevel;state.pausedLevel=nil
+        if k then task.defer(function() pcall(state.toggleApply[k],true);log("Leveling resumed") end) end
     end
     state.badTool={}
     function state.doAttack(tool)
@@ -404,7 +417,16 @@ local function boot()
             if state.recoveryPlanKey~=plan.key then state.recoveryPlanKey=plan.key;state.recoveryCFrame=state.savedRecoveryCFrame or CFrame.new(plan.position+Vector3.new(0,0,4)) end
             local enemy=nearestEnemy(workspace:FindFirstChild("Enemies"),rp.Position,plan.target)
             local seekingSpawn=state.noEnemySince and os.clock()-state.noEnemySince>=6
-            if not enemy and not seekingSpawn and (rp.Position-plan.position).Magnitude>40 then
+            -- If the game has spawn parts for this target, stay in the hunting area instead of walking back to the quest NPC (that caused the back-and-forth).
+            state.spawnCache=state.spawnCache or {}
+            local hasSpawn=state.spawnCache[plan.target]
+            if hasSpawn==nil then
+                hasSpawn=false
+                local wr=workspace:FindFirstChild("_WorldOrigin");local sp=wr and wr:FindFirstChild("EnemySpawns")
+                if sp then for _,p in sp:GetChildren() do if p.Name:sub(1,#plan.target+2)==plan.target.." [" then hasSpawn=true;break end end end
+                state.spawnCache[plan.target]=hasSpawn
+            end
+            if not enemy and not seekingSpawn and not hasSpawn and (rp.Position-plan.position).Magnitude>40 then
                 state.questTravelling=true;state.questStatus="Returning to quest area: "..plan.npc
                 if state.movementPurpose~="quest-area" or not state.tween or state.tween.PlaybackState==Enum.PlaybackState.Completed then
                     stopMovement();state.movementPurpose="quest-area"
@@ -875,15 +897,16 @@ local function boot()
         if state.flags.MasteryGoal then state.flags.MasteryGoal=false;if toggles.MasteryGoal then toggles.MasteryGoal() end end
         if state.flags.EnemyAssist then disableAssist(reason) end
         mStatus.Text=reason;log(reason)
+        state.resumeLevel()
     end
     state.stopMastery=stopMastery
     toggle(mGoal,"Mastery objective","MasteryGoal",function(on)
         if not on then stopMastery("Mastery objective stopped");return end
         local function refuse(msg) state.flags.MasteryGoal=false;task.defer(function() if toggles.MasteryGoal then toggles.MasteryGoal() end end);mStatus.Text=msg;log(msg) end
-        if state.flags.AutoQuest then refuse("Stop Auto level quests first (only one task may control combat)");return end
         local tool;for _,t in masteryTools() do if t.Name==state.masteryTool then tool=t end end
         if not tool then refuse("Select a weapon first");return end
         if tool.Level.Value>=state.masteryTarget then refuse(tool.Name.." is already at mastery "..tool.Level.Value);return end
+        state.pauseLevel()
         state.toolName=tool.Name
         if not state.flags.EnemyAssist then state.flags.EnemyAssist=true;configureAssist(true);if toggles.EnemyAssist then toggles.EnemyAssist() end end
         if not state.flags.EnemyAssist then refuse("Enemy assist could not start");return end
@@ -969,6 +992,7 @@ local function boot()
         if state.flags.BossFarm then state.flags.BossFarm=false;if toggles.BossFarm then toggles.BossFarm() end end
         if state.flags.EnemyAssist then setAssist(false) end
         stopMovement();bStatus.Text=reason;log(reason);refreshBoss()
+        state.resumeLevel()
     end
     state.stopBoss=stopBoss
     toggle(bSafety,"Allow bosses above my level","BossAllowHigher")
@@ -976,12 +1000,13 @@ local function boot()
     toggle(bGoal,"Boss farm","BossFarm",function(on)
         if not on then stopBoss("Boss farm stopped");return end
         local function refuse(msg) state.flags.BossFarm=false;task.defer(function() if toggles.BossFarm then toggles.BossFarm() end end);bStatus.Text=msg;log(msg) end
-        local busy=state.flags.AutoQuest and "Auto level quests" or state.flags.AutoChest and "Chest route" or state.flags.MasteryGoal and "Mastery objective" or state.flags.AutoFruit and "Auto collect fruit" or state.flags.EnemyAssist and "Enemy assist"
+        local busy=state.flags.AutoChest and "Chest route" or state.flags.MasteryGoal and "Mastery objective" or state.flags.AutoFruit and "Auto collect fruit"
         if busy then refuse("Stop "..busy.." first (only one task may control movement/combat)");return end
         if game.PlaceId~=2753915549 then refuse("Boss farm supports the reported First Sea place only");return end
         local b=currentBoss();if not b then refuse("No boss selected");return end
         if b.level>myLevel() and not state.flags.BossAllowHigher then refuse(b.name.." is Lv "..b.level.." and you are Lv "..myLevel()..". Enable 'Allow bosses above my level' to override.");return end
         if not selectedTool() then refuse("Select a usable tool first (General page)");return end
+        state.pauseLevel()
         state.bossKills=0;bossGeneration+=1;local gen=bossGeneration
         log("Boss farm started: "..b.name.." x"..state.bossKillsTarget)
         task.spawn(function()
@@ -1030,8 +1055,9 @@ local function boot()
                     else
                         stopMovement();travelStart=os.clock()
                         local waited=math.floor(os.clock()-waitStart)
-                        bStatus.Text="At spawn; "..b.name.." not spawned. Waiting "..waited.."s / 300s"
-                        if waited>=300 then stopBoss("Stopped: boss did not spawn within 300s");return end
+                        local limit=state.bossWaitLimit or 300
+                        bStatus.Text="At spawn; "..b.name.." not spawned. Waiting "..waited.."s / "..limit.."s"
+                        if waited>=limit then stopBoss("Stopped: boss did not spawn within "..limit.."s");return end
                     end
                 end
                 task.wait(.5)
@@ -1305,7 +1331,7 @@ local function boot()
     local progress=card(planPage[1],"Progress")
     local progInfo=label(progress,"Loading...",200,C.muted,11)
     local planCard=card(planPage[2],"Run order (top runs first)")
-    local conductor={order={"Fruits","Level","Boss","Mastery","Chest"},enabled={Fruits=true,Level=true,Boss=false,Mastery=false,Chest=false},done={},current=nil}
+    local conductor={order={"Fruits","Boss","Mastery","Level","Chest"},enabled={Fruits=true,Level=true,Boss=false,Mastery=false,Chest=false},done={},current=nil}
     state.plan=conductor
     local function fruitsAvailable()
         local cap=lp:FindFirstChild("Data") and lp.Data:FindFirstChild("FruitCap")
@@ -1404,6 +1430,7 @@ local function boot()
     end
     local running=false
     toggle(planCard,"Master plan (run in this order)","Conductor",function(on)
+        state.bossWaitLimit=on and 90 or nil
         if on then
             table.clear(conductor.done)
             if running then return end;running=true
@@ -1414,7 +1441,7 @@ local function boot()
             end)
         end
     end)
-    button(planCard,"Reset to recommended order",function() conductor.order={"Fruits","Level","Boss","Mastery","Chest"};conductor.enabled={Fruits=true,Level=true,Boss=false,Mastery=false,Chest=false};rebuild() end)
+    button(planCard,"Reset to recommended order",function() conductor.order={"Fruits","Boss","Mastery","Level","Chest"};conductor.enabled={Fruits=true,Level=true,Boss=false,Mastery=false,Chest=false};rebuild() end)
     label(planCard,"A task above Level runs first whenever it is available (fruit on the map; boss/mastery until done). Tasks below Level never run because Level is always available.",100,C.muted,11)
     rebuild()
     local start={};local t0=os.clock()
@@ -1585,7 +1612,7 @@ local function boot()
         task.spawn(function() while not state.dead do b.Text="Key "..k..": "..(state.skillKeys[k] and "USE" or "OFF");b.TextColor3=state.skillKeys[k] and C.accent or C.muted;task.wait(.5) end end)
     end
     local skillInfo=label(skillsCard,"Off",44,C.muted,11)
-    label(skillsCard,"Only fires while an enemy is within 30 studs. Locked or cooling-down keys are detected by energy use and retried later.",70,C.muted,11)
+    label(skillsCard,"Only fires while an enemy is within 22 studs and you are on the ground (not flying or travelling). Locked or cooling-down keys are detected by energy use and retried later.",70,C.muted,11)
     local lock={};local running=false
     local function enemyNear(rp,range)
         local folder=workspace:FindFirstChild("Enemies");if not folder then return false end
@@ -1603,7 +1630,8 @@ local function boot()
             while state.flags.AutoSkills and not state.dead do
                 local acted=false
                 local rp=root();local ch,h=character();local energy=ch and ch:FindFirstChild("Energy")
-                if rp and ch and h and h.Health>0 and energy and enemyNear(rp,30) then
+                local flying=h and (h.FloorMaterial==Enum.Material.Air or (state.tween and state.tween.PlaybackState==Enum.PlaybackState.Playing))
+                if rp and ch and h and h.Health>0 and energy and not flying and enemyNear(rp,22) then
                     state.energyMax=math.max(state.energyMax or 0,energy.Value)
                     local list={}
                     if state.flags.SkillRotate then
@@ -1628,7 +1656,7 @@ local function boot()
                         end
                     end
                     state.toolOverride=nil
-                else skillInfo.Text=state.flags.AutoSkills and "Waiting for an enemy within 30 studs" or "Off" end
+                else skillInfo.Text=state.flags.AutoSkills and "Waiting: enemy within 22 studs and you on the ground" or "Off" end
                 task.wait(acted and .3 or 1)
             end
             state.toolOverride=nil;running=false;skillInfo.Text="Off"
