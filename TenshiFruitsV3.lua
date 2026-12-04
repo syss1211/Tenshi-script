@@ -699,6 +699,7 @@ local function boot()
         if not state.flags.EnemyAssist then refuse("Enemy assist could not start");return end
         local lv=tool.Level
         masteryConn=lv.Changed:Connect(function(v)
+            if not state.flags.MasteryGoal then if masteryConn then masteryConn:Disconnect();masteryConn=nil end;return end
             refreshMastery()
             mStatus.Text=tool.Name..": "..v.." / "..state.masteryTarget
             if v>=state.masteryTarget then stopMastery("Completed: "..tool.Name.." reached mastery "..v) end
@@ -1028,7 +1029,7 @@ local function boot()
     local configPath="TenshiFruitsV2-settings.json"
     button(config,"Save settings",function()
         assert(type(writefile)=="function","File saving unavailable in this runtime")
-        writefile(configPath,Http:JSONEncode({version=2,fov=state.fov,toolName=state.toolName,targetName=state.targetName,statKey=state.statKey}));log("Saved preferences; automation is never auto-enabled")
+        writefile(configPath,Http:JSONEncode({version=2,fov=state.fov,toolName=state.toolName,targetName=state.targetName,statKey=state.statKey,masteryTarget=state.masteryTarget,bossKillsTarget=state.bossKillsTarget}));log("Saved preferences; automation is never auto-enabled")
     end)
     button(config,"Load settings",function()
         assert(type(readfile)=="function","File reading unavailable in this runtime")
@@ -1040,6 +1041,8 @@ local function boot()
         if type(data.toolName)=="string" then for _,tool in tools() do if tool.Name==data.toolName then state.toolName=tool.Name;break end end end
         if type(data.targetName)=="string" and (data.targetName=="Any loaded enemy" or table.find(enemyNames(),data.targetName)) then state.targetName=data.targetName;selectedLabel.Text="Target: "..state.targetName end
         if type(data.statKey)=="string" and table.find({"Melee","Defense","Sword","Gun","Demon Fruit"},data.statKey) then state.statKey=data.statKey;statLabel.Text="Selected: "..state.statKey end
+        if type(data.masteryTarget)=="number" and data.masteryTarget==data.masteryTarget then state.masteryTarget=math.clamp(math.floor(data.masteryTarget),1,600);if state.refreshMastery then state.refreshMastery() end end
+        if type(data.bossKillsTarget)=="number" and data.bossKillsTarget==data.bossKillsTarget then state.bossKillsTarget=math.clamp(math.floor(data.bossKillsTarget),1,20);if state.refreshBoss then state.refreshBoss() end end
         log("Loaded preferences; automation is stopped")
     end)
     local interface=card(settings[2],"Interface")
