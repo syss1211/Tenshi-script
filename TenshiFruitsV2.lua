@@ -12,7 +12,7 @@ local function boot()
     assert(lp,"Run in a Roblox client")
     local env=getgenv and getgenv() or _G
     if env.__TenshiFruitsV2 then pcall(env.__TenshiFruitsV2.destroy) end
-    local state={dead=false,connections={},esp={},visual={},tween=nil,logs={},flags={Players=false,Enemies=false,Fruits=false,NPCs=false,Chests=false,Fullbright=false,NoFog=false,FOV=false,AutoEquip=false,EnemyAssist=false},fov=80,toolIndex=1}
+    local state={dead=false,connections={},esp={},visual={},tween=nil,logs={},flags={Players=false,Enemies=false,Fruits=false,NPCs=false,Chests=false,Boats=false,SeaBeasts=false,AutoChest=false,Fullbright=false,NoFog=false,FOV=false,AutoEquip=false,EnemyAssist=false},fov=80,toolIndex=1}
     env.__TenshiFruitsV2=state
     local function connect(signal,fn)
         local c=signal:Connect(fn);table.insert(state.connections,c);return c
@@ -128,6 +128,7 @@ local function boot()
         end end
         return best,bestRoot,bestHumanoid,bestDistance
     end
+    state.session={damageObserved=0,defeatsObserved=0,chestsRemoved=0}
     state.targetName="Bandit"
     state.assistStatus="Stopped"
     local function disableAssist(reason)
@@ -140,12 +141,14 @@ local function boot()
         local ch,h=character();local rp=root()
         if not ch or not h or h.Health<=0 or not rp then stopMovement();state.assistTarget=nil;state.inAttackRange=false;state.assistStatus="Waiting for respawn";return end
         local ratio=h.MaxHealth>0 and h.Health/h.MaxHealth or 1
-        if ratio<.4 then state.recovering=true end
+        if ratio<.4 and not state.recovering then state.recovering=true;state.recoveryStartedAt=os.clock() end
         if state.recovering then
             state.assistTarget=nil;state.inAttackRange=false
             if ratio>=.85 then stopMovement();state.recovering=false;state.assistStatus="Recovered; resuming"
             else
                 local anchor=state.recoveryCFrame
+                if not anchor then disableAssist("Recovery position unavailable; stop and move to safety manually");return end
+                if os.clock()-(state.recoveryStartedAt or os.clock())>20 and (rp.Position-anchor.Position).Magnitude>8 then disableAssist("Retreat not progressing; move to safety manually");return end
                 if anchor and (rp.Position-anchor.Position).Magnitude>8 then
                     if state.movementPurpose~="recovery" or not state.tween or state.tween.PlaybackState==Enum.PlaybackState.Completed then
                         stopMovement();state.movementPurpose="recovery"
@@ -167,11 +170,15 @@ local function boot()
                 enemy,enemyRoot,enemyHumanoid,distance=current,er,eh,(er.Position-rp.Position).Magnitude
             end
         end
+        if not enemy and current then
+            local oldHumanoid=current:FindFirstChildOfClass("Humanoid")
+            if oldHumanoid and oldHumanoid.Health<=0 and state.countedDefeat~=current then state.countedDefeat=current;state.session.defeatsObserved+=1 end
+        end
         if not enemy then enemy,enemyRoot,enemyHumanoid,distance=nearestEnemy(workspace:FindFirstChild("Enemies"),rp.Position,state.targetName) end
         if not enemy then stopMovement();state.assistStatus="Waiting for loaded "..state.targetName;state.assistTarget=nil;return end
         local now=os.clock()
         if state.assistTarget~=enemy then
-            stopMovement();state.assistTarget=enemy;state.observedHealth=enemyHumanoid.Health;state.lastDamageAt=now;state.lastProgressAt=now;state.previousDistance=distance
+            stopMovement();state.assistTarget=enemy;state.observedHealth=enemyHumanoid.Health;state.noDamageSeconds=0;state.lastDamageAt=now;state.lastProgressAt=now;state.previousDistance=distance
         end
         equip()
         if distance>4.5 then
@@ -187,11 +194,13 @@ local function boot()
             end
         else
             stopMovement();state.previousDistance=distance;state.lastProgressAt=now
-            if not state.inAttackRange then state.lastDamageAt=now;state.inAttackRange=true end
+            state.inAttackRange=true
             state.assistStatus="Tool activation: "..enemy.Name.." · HP "..math.ceil(enemyHumanoid.Health)
-            if enemyHumanoid.Health<(state.observedHealth or enemyHumanoid.Health) then state.lastDamageAt=now end
+            if enemyHumanoid.Health<(state.observedHealth or enemyHumanoid.Health) then
+                state.session.damageObserved+=(state.observedHealth-enemyHumanoid.Health);state.noDamageSeconds=0;state.lastDamageAt=now
+            else state.noDamageSeconds=(state.noDamageSeconds or 0)+.5 end
             state.observedHealth=enemyHumanoid.Health
-            if now-(state.lastDamageAt or now)>12 then disableAssist("Stopped: no enemy damage observed. Tool activation is not enough for this combat system.");return end
+            if (state.noDamageSeconds or 0)>12 then disableAssist("Stopped: no enemy damage observed. Tool activation is not enough for this combat system.");return end
             if now-(state.lastAttackAt or 0)>=.7 then
                 state.lastAttackAt=now
                 local target=Vector3.new(enemyRoot.Position.X,rp.Position.Y,enemyRoot.Position.Z)
@@ -241,6 +250,35 @@ local function boot()
         return Http:JSONEncode(result)
     end
     local diagnostics=card(general[3],"Diagnostics")
+    button(diagnostics,"Copy quest definitions",function()
+        local module=game:GetService("ReplicatedStorage"):FindFirstChild("Quests")
+        assert(module and module:IsA("ModuleScript"),"Quests module not replicated")
+        local ok,value=pcall(require,module);assert(ok,"Quest module could not be read: "..tostring(value))
+        local seen={};local budget=1200
+        local function simplify(v,depth)
+            if budget<=0 then return "[entry limit]" end;budget-=1
+            local kind=typeof(v)
+            if kind=="string" then return v:sub(1,300) end
+            if kind=="number" then return v==v and math.abs(v)<math.huge and v or tostring(v) end
+            if kind=="boolean" then return v end
+            if kind=="Vector3" then return {x=v.X,y=v.Y,z=v.Z} end
+            if kind=="CFrame" then return {x=v.Position.X,y=v.Position.Y,z=v.Position.Z} end
+            if type(v)~="table" then return "["..kind.."]" end
+            if depth>6 or seen[v] then return "[nested table]" end
+            seen[v]=true;local out={};local count=0
+            for key,item in v do
+                if type(key)=="string" or type(key)=="number" then
+                    count+=1;if count>120 or budget<=0 then out._truncated=true;break end
+                    out[tostring(key)]=simplify(item,depth+1)
+                end
+            end
+            seen[v]=nil;return out
+        end
+        local text=Http:JSONEncode({placeId=game.PlaceId,quests=simplify(value,0)})
+        if type(setclipboard)=="function" then setclipboard(text);log("Copied bounded quest definitions; no remotes invoked")
+        elseif type(writefile)=="function" then writefile("TenshiFruits-quests.json",text);log("Saved TenshiFruits-quests.json")
+        else error("No clipboard or file API available") end
+    end)
     button(diagnostics,"Copy game report",function() local report=snapshot();if type(setclipboard)=="function" then setclipboard(report);log("Copied game report") elseif type(writefile)=="function" then writefile("TenshiFruits-runtime.json",report);log("Saved TenshiFruits-runtime.json") else log("Clipboard and file APIs unavailable; no report exported") end end)
     state.logLabel=label(diagnostics,"No errors",270,C.muted,10);state.logLabel.TextYAlignment=Enum.TextYAlignment.Top
     local automatic=page("Automatic")
@@ -256,10 +294,16 @@ local function boot()
     toggle(assist,"Enemy assist (test)","EnemyAssist",function(on)
         stopMovement();state.assistTarget=nil;state.inAttackRange=false;state.recovering=false
         if on then
-            local rp=root();state.recoveryCFrame=rp and rp.CFrame
+            if state.flags.AutoChest then state.flags.AutoChest=false;if toggles.AutoChest then toggles.AutoChest() end end
+            local rp=root();state.recoveryCFrame=state.savedRecoveryCFrame or (rp and rp.CFrame)
             if game.PlaceId~=2753915549 then disableAssist("This test supports the reported First Sea place only");return end
             state.assistStatus="Starting";log("Enemy assist enabled. It does not accept quests or bypass server movement/combat checks.")
         else state.assistStatus="Stopped" end
+    end)
+    button(assist,"Set recovery position here",function()
+        local rp=root();assert(rp,"Character unavailable")
+        state.savedRecoveryCFrame=rp.CFrame;state.recoveryCFrame=rp.CFrame
+        log("Recovery position saved. Choose an open location away from enemies.")
     end)
     local assistInfo=label(assist,"Stopped",75,C.muted,11)
     label(assist,"Select a melee/sword tool. Locks one target and faces it. Retreats to starting position below 40% HP; resumes at 85%. Start from a clear, safe area.",106,C.muted,11)
@@ -274,6 +318,53 @@ local function boot()
     local pending=card(automatic[2],"Game integration")
     label(pending,"Your report confirms Enemies, NPCs and map locations. Remote argument contracts are still unknown; automatic quests and raids remain unavailable.",100,C.muted)
     button(pending,"Inspect game data",function() log("Use Copy game report. It lists instance names only; it does not invoke game remotes.");show("General") end)
+    local chestCard=card(automatic[1],"Chest route (test)")
+    toggle(chestCard,"Auto chest route","AutoChest",function(on)
+        stopMovement();state.chestTarget=nil;state.chestArrivedAt=nil
+        if on then
+            if state.flags.EnemyAssist then disableAssist("Enemy assist stopped for chest route") end
+            log("Chest route test started. Collection is verified only by object removal; purchases are never made.")
+        end
+    end)
+    local chestInfo=label(chestCard,"Stopped",70,C.muted,11)
+    local function stopChest(reason)
+        state.flags.AutoChest=false;state.chestTarget=nil;stopMovement();chestInfo.Text=reason
+        if toggles.AutoChest then toggles.AutoChest() end
+        if reason then log(reason) end
+    end
+    local function updateChest()
+        if not state.flags.AutoChest then return end
+        local rp=root();local ch,h=character()
+        if not rp or not h or h.Health<=0 then stopMovement();chestInfo.Text="Waiting for character";return end
+        if h.MaxHealth>0 and h.Health/h.MaxHealth<.4 then stopChest("Chest route stopped: low health");return end
+        local folder=workspace:FindFirstChild("ChestModels")
+        if not folder then stopChest("ChestModels not loaded");return end
+        if state.chestTarget and not state.chestTarget:IsDescendantOf(folder) then
+            state.session.chestsRemoved+=1;state.chestTarget=nil;state.chestArrivedAt=nil;stopMovement()
+        end
+        local part=state.chestTarget;local distance=part and (rp.Position-part.Position).Magnitude or 2500
+        if not part then
+            for _,chest in folder:GetChildren() do
+                local candidate=chest:IsA("BasePart") and chest or chest:FindFirstChildWhichIsA("BasePart",true)
+                if candidate then local d=(rp.Position-candidate.Position).Magnitude;if d<distance then part=candidate;distance=d end end
+            end
+            state.chestTarget=part;state.chestStartedAt=os.clock()
+        end
+        if not part then chestInfo.Text="Waiting for a loaded chest within 2500 studs";return end
+        if distance>4 then
+            if os.clock()-(state.chestStartedAt or os.clock())>30 then stopChest("Chest route stopped: movement timeout");return end
+            if state.moveTarget~=part or not state.tween then
+                stopMovement();state.moveTarget=part
+                state.tween=TweenService:Create(rp,TweenInfo.new(math.clamp(distance/100,.2,25),Enum.EasingStyle.Linear),{CFrame=part.CFrame*CFrame.new(0,2,0)})
+                state.tween:Play()
+            end
+            chestInfo.Text="Moving to "..part.Name.." · "..math.floor(distance).." studs"
+        else
+            stopMovement();state.chestArrivedAt=state.chestArrivedAt or os.clock()
+            chestInfo.Text="At chest; waiting for game collection"
+            if os.clock()-state.chestArrivedAt>8 then stopChest("Chest not collected. Game-specific interaction is required.") end
+        end
+    end
     local controls=card(automatic[3],"Controller")
     
     local function stopAll()
@@ -287,7 +378,7 @@ local function boot()
     button(controls,"Stop all / Restore",stopAll)
     local miscellaneous=page("Miscellaneous")
     local esp=card(miscellaneous[1],"ESP")
-    toggle(esp,"Players","Players");toggle(esp,"Loaded enemies","Enemies");toggle(esp,"Loaded NPCs","NPCs");toggle(esp,"Loaded chests","Chests");toggle(esp,"Fruit-named tools","Fruits")
+    toggle(esp,"Players","Players");toggle(esp,"Loaded enemies","Enemies");toggle(esp,"Loaded NPCs","NPCs");toggle(esp,"Loaded chests","Chests");toggle(esp,"Loaded boats","Boats");toggle(esp,"Loaded sea beasts","SeaBeasts");toggle(esp,"Fruit-named tools","Fruits")
     label(esp,"Only replicated objects can be shown. Fruit labels are name-based candidates, not verified fruit spawns.",82,C.muted,11)
     local visuals=card(miscellaneous[2],"Ambience")
     local lightProperties={"Brightness","ClockTime","Ambient","OutdoorAmbient","GlobalShadows"}
@@ -312,7 +403,7 @@ local function boot()
     local islands=card(travel[1],"Loaded map locations")
     local travelStatus=card(travel[2],"Travel status")
     label(travelStatus,"Local movement requests only. The game server may reject movement. No server bypass is included.",94,C.muted)
-    local cancel=card(travel[3],"Controller");button(cancel,"Cancel movement",stopMovement)
+    local cancel=card(travel[3],"Controller");button(cancel,"Cancel movement",function() stopChest("Stopped");disableAssist("Stopped");stopMovement() end)
     local map=workspace:FindFirstChild("Map");local locationCount=0
     if map then
         local locations=map:GetChildren();table.sort(locations,function(a,b) return a.Name<b.Name end)
@@ -322,6 +413,7 @@ local function boot()
                 button(islands,location.Name,function()
                     local rp=root();if not rp or not location.Parent then log("Character/location unavailable");return end
                     local pivot=location:IsA("Model") and location:GetPivot() or location.CFrame
+                    if state.flags.AutoChest then stopChest("Chest route stopped for manual travel") end
                     if state.flags.EnemyAssist then disableAssist("Enemy assist stopped for manual travel") end
                     stopMovement();local distance=(rp.Position-pivot.Position).Magnitude
                     state.tween=TweenService:Create(rp,TweenInfo.new(math.clamp(distance/180,.2,25),Enum.EasingStyle.Linear),{CFrame=pivot+CFrame.new(0,8,0).Position})
@@ -340,6 +432,7 @@ local function boot()
                 count+=1
                 local destination=button(npcTravel,npc.Name,function()
                     local rp=root();if not rp or not npc.Parent then log("NPC or character unavailable");return end
+                    if state.flags.AutoChest then stopChest("Chest route stopped for NPC travel") end
                     if state.flags.EnemyAssist then disableAssist("Enemy assist stopped for NPC travel") end
                     stopMovement();local pivot=npc:GetPivot();local distance=(rp.Position-pivot.Position).Magnitude
                     state.tween=TweenService:Create(rp,TweenInfo.new(math.clamp(distance/120,.2,25),Enum.EasingStyle.Linear),{CFrame=pivot*CFrame.new(0,0,5)})
@@ -366,6 +459,11 @@ local function boot()
     end)
     local interface=card(settings[2],"Interface")
     label(interface,"RightShift: show/hide\nDrag the title bar to move.\nClose restores client changes.",90,C.muted)
+    local sessionCard=card(settings[2],"Session results")
+    local sessionInfo=label(sessionCard,"Waiting for data",150,C.muted,11)
+    label(sessionCard,"Observed damage/defeats can include other players. Chest removal alone does not prove a reward.",95,C.muted,11)
+    local sessionStart={}
+    button(sessionCard,"Reset session counters",function() state.session={damageObserved=0,defeatsObserved=0,chestsRemoved=0};table.clear(sessionStart);log("Session counters reset") end)
     local server=card(settings[3],"Server")
     local serverInfo=label(server,"",100,C.muted)
     button(server,"Copy server ID",function() assert(type(setclipboard)=="function","Clipboard unavailable");setclipboard(game.JobId);log("Copied server ID") end)
@@ -393,6 +491,11 @@ local function boot()
                 add(part,chest.Name,Color3.fromRGB(255,215,100))
             end end
         end
+        for _,group in {{key="Boats",name="Boats",color=Color3.fromRGB(150,205,255)},{key="SeaBeasts",name="SeaBeasts",color=Color3.fromRGB(255,135,150)}} do
+            if state.flags[group.key] then local folder=workspace:FindFirstChild(group.name);if folder then for _,object in folder:GetChildren() do
+                add(object:IsA("BasePart") and object or object:FindFirstChildWhichIsA("BasePart",true),object.Name,group.color)
+            end end end
+        end
         if state.flags.Fruits then for _,v in workspace:GetChildren() do if v:IsA("Tool") and v.Name:lower():find("fruit",1,true) then add(v:FindFirstChild("Handle"),v.Name,Color3.fromRGB(190,245,140)) end end end
         for part,bill in state.esp do if not wanted[part] or not part.Parent then bill:Destroy();state.esp[part]=nil end end
     end
@@ -407,7 +510,12 @@ local function boot()
             serverInfo.Text=(game.PlaceId==2753915549 and "Map: First Sea\n" or "").."Place: "..game.PlaceId.."\nPlayers: "..#Players:GetPlayers().."\nJob: "..game.JobId
             local t=selectedTool();weaponText.Text="Selected: "..(t and t.Name or "None")
             if state.flags.AutoEquip then equip() end
-            updateAssist();assistInfo.Text=state.assistStatus
+            updateAssist();assistInfo.Text=state.assistStatus;updateChest()
+            local lines={"Damage observed: "..math.floor(state.session.damageObserved),"Defeats observed: "..state.session.defeatsObserved,"Chests disappeared: "..state.session.chestsRemoved}
+            if data then for _,key in {"Level","Exp","Beli"} do local value=data:FindFirstChild(key);local number=value and tonumber(value.Value)
+                if number then sessionStart[key]=sessionStart[key] or number;table.insert(lines,key..": "..number.." (change "..(number-sessionStart[key])..")") end
+            end end
+            sessionInfo.Text=table.concat(lines,"\n")
             espUpdate();status.Text="Client tools · "..#Players:GetPlayers().." players · "..active.." · RightShift to hide"
         end)
         if not success then status.Text="Error — open General / Diagnostics";if state.lastError~=tostring(err) then state.lastError=tostring(err);log(err) end end
