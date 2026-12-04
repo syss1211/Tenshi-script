@@ -519,7 +519,19 @@ local function boot()
         if state.dead then return end
         elapsed+=dt;if elapsed<.5 then return end;elapsed=0
         local success,err=pcall(function()
-            local cam=workspace.CurrentCamera;if cam then scale.Scale=math.min(1,(cam.ViewportSize.X-24)/840,(cam.ViewportSize.Y-24)/600) end
+            local cam=workspace.CurrentCamera
+            if cam then
+                local viewport=cam.ViewportSize
+                scale.Scale=math.max(.1,math.min(1,(viewport.X-24)/840,(viewport.Y-24)/600))
+                local halfWidth=840*scale.Scale/2;local halfHeight=600*scale.Scale/2
+                local x=main.Position.X.Scale*viewport.X+main.Position.X.Offset
+                local y=main.Position.Y.Scale*viewport.Y+main.Position.Y.Offset
+                local boundX=math.max(halfWidth+12,viewport.X-halfWidth-12)
+                local boundY=math.max(halfHeight+12,viewport.Y-halfHeight-12)
+                local clampedX=math.clamp(x,halfWidth+12,boundX)
+                local clampedY=math.clamp(y,halfHeight+12,boundY)
+                if math.abs(x-clampedX)>.5 or math.abs(y-clampedY)>.5 then main.Position=UDim2.fromOffset(clampedX,clampedY) end
+            end
             local data=lp:FindFirstChild("Data");local level=data and data:FindFirstChild("Level")
             playerInfo.Text="Player: "..lp.Name.."\nLevel: "..(level and tostring(level.Value) or "not exposed").."\nCharacter: "..(root() and "Ready" or "Loading")
             serverInfo.Text=(game.PlaceId==2753915549 and "Map: First Sea\n" or "").."Place: "..game.PlaceId.."\nPlayers: "..#Players:GetPlayers().."\nJob: "..game.JobId
