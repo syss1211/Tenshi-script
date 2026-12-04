@@ -1,8 +1,8 @@
 -- Tenshi Fruits V3 (versioned: see VERSION below): standalone client tools and runtime diagnostics.
 -- Gameplay automation is intentionally not claimed without verified integration.
 local function boot()
-    local VERSION="5.9"
-    local CHANGES="5.9  boss/mastery pause leveling then resume, skills only on ground\n5.8  no walking back to quest NPC mid-quest\n5.7  auto skills + weapon rotation\n5.6  chest watch (grabs chests during leveling)\n5.5  walks to enemy spawns when none is loaded\n5.4  best weapon switching, chest type filter\n5.3  fix: leveling stopped itself (invalid weapon crashed CombatController)\n5.2  confirmation dialog on conflicts\n5.1  plan enforces one task at a time (fixes standing still)\n5.0  Plan tab: progress + ordered master plan\n4.4  fruit priority over leveling, run order\n4.3  auto hit, fullbright/fog/FOV held on, icon drag fix\n4.2  auto save/load of preferences\n4.1  server hop + fruit hunt\n4.0  safe island travel (fly over, land on real ground)\n3.9  x hides to icon, unload in Settings, tab fixes\n3.8  floating launcher icon, mobile layout, anti-AFK\n3.7  travel speed control, fruit rarity\n3.6  fruit skill unlock levels\n3.5  saved mastery/boss targets\n3.4  auto collect fruit, tidier UI\n3.3  boss farming\n3.2  mastery\n3.1  fruits page"
+    local VERSION="5.10"
+    local CHANGES="5.10  confirm dialog times out, plan adopts running task\n5.9  boss/mastery pause leveling then resume, skills only on ground\n5.8  no walking back to quest NPC mid-quest\n5.7  auto skills + weapon rotation\n5.6  chest watch (grabs chests during leveling)\n5.5  walks to enemy spawns when none is loaded\n5.4  best weapon switching, chest type filter\n5.3  fix: leveling stopped itself (invalid weapon crashed CombatController)\n5.2  confirmation dialog on conflicts\n5.1  plan enforces one task at a time (fixes standing still)\n5.0  Plan tab: progress + ordered master plan\n4.4  fruit priority over leveling, run order\n4.3  auto hit, fullbright/fog/FOV held on, icon drag fix\n4.2  auto save/load of preferences\n4.1  server hop + fruit hunt\n4.0  safe island travel (fly over, land on real ground)\n3.9  x hides to icon, unload in Settings, tab fixes\n3.8  floating launcher icon, mobile layout, anti-AFK\n3.7  travel speed control, fruit rarity\n3.6  fruit skill unlock levels\n3.5  saved mastery/boss targets\n3.4  auto collect fruit, tidier UI\n3.3  boss farming\n3.2  mastery\n3.1  fruits page"
     if not game:IsLoaded() then game.Loaded:Wait() end
     local Players=game:GetService("Players")
     local RunService=game:GetService("RunService")
@@ -1382,9 +1382,11 @@ local function boot()
                 local overlay=instance("Frame",{Size=UDim2.fromScale(1,1),BackgroundColor3=Color3.new(0,0,0),BackgroundTransparency=.5,BorderSizePixel=0,ZIndex=100,Active=true},gui)
                 local box=instance("Frame",{AnchorPoint=Vector2.new(.5,.5),Position=UDim2.fromScale(.5,.5),Size=UDim2.fromOffset(360,170),BackgroundColor3=C.panel,BorderSizePixel=0,ZIndex=101},overlay);corner(box,10);border(box,C.accent)
                 local msg=label(box,q[1],100,C.text,13);msg.Position=UDim2.fromOffset(14,12);msg.Size=UDim2.new(1,-28,0,90);msg.AutomaticSize=Enum.AutomaticSize.None;msg.TextYAlignment=Enum.TextYAlignment.Top
-                local yes=button(box,"Yes, turn it off",function() answer=true end);yes.Size=UDim2.new(.5,-20,0,40);yes.Position=UDim2.new(0,14,1,-52);yes.TextColor3=C.accent
-                local no=button(box,"No, keep it",function() answer=false end);no.Size=UDim2.new(.5,-20,0,40);no.Position=UDim2.new(.5,6,1,-52)
-                while answer==nil and not state.dead do task.wait(.1) end
+                msg.ZIndex=102
+                local yes=button(box,"Yes, turn it off",function() answer=true end);yes.Size=UDim2.new(.5,-20,0,40);yes.Position=UDim2.new(0,14,1,-52);yes.TextColor3=C.accent;yes.ZIndex=102
+                local no=button(box,"No, keep it",function() answer=false end);no.Size=UDim2.new(.5,-20,0,40);no.Position=UDim2.new(.5,6,1,-52);no.ZIndex=102
+                local deadline=os.clock()+25
+                while answer==nil and not state.dead and os.clock()<deadline do task.wait(.1) end
                 overlay:Destroy()
                 if answer~=nil then pcall(answer and q[2] or q[3]) end
             end
@@ -1420,6 +1422,8 @@ local function boot()
                 if not (cd and os.clock()-cd<d.cooldown) and d.avail() then chosen=k;break end
             end
         end
+        -- Adopt a task the user already switched on instead of asking about it.
+        if not cur and chosen and state.flags[defs[chosen].flag] then conductor.current=chosen;enforce();return end
         if cur==chosen then enforce();return end
         if cur then pcall(state.toggleApply[defs[cur].flag],false);conductor.current=nil end
         enforce()
