@@ -1,0 +1,275 @@
+-- Tenshi Fruits V2: standalone client tools and runtime diagnostics.
+-- Gameplay automation is intentionally not claimed without verified integration.
+local function boot()
+    if not game:IsLoaded() then game.Loaded:Wait() end
+    local Players=game:GetService("Players")
+    local RunService=game:GetService("RunService")
+    local UIS=game:GetService("UserInputService")
+    local Lighting=game:GetService("Lighting")
+    local TweenService=game:GetService("TweenService")
+    local Http=game:GetService("HttpService")
+    local lp=Players.LocalPlayer
+    assert(lp,"Run in a Roblox client")
+    local env=getgenv and getgenv() or _G
+    if env.__TenshiFruitsV2 then pcall(env.__TenshiFruitsV2.destroy) end
+    local state={dead=false,connections={},esp={},visual={},tween=nil,logs={},flags={Players=false,Enemies=false,Fruits=false,Fullbright=false,NoFog=false,FOV=false,AutoEquip=false},fov=80,toolIndex=1}
+    env.__TenshiFruitsV2=state
+    local function connect(signal,fn)
+        local c=signal:Connect(fn);table.insert(state.connections,c);return c
+    end
+    local function log(message)
+        table.insert(state.logs,os.date("!%H:%M:%S").." | "..tostring(message))
+        if #state.logs>12 then table.remove(state.logs,1) end
+        if state.logLabel then state.logLabel.Text=table.concat(state.logs,"\n") end
+        warn("[Tenshi V2] "..tostring(message))
+    end
+    local function instance(class,props,parent)
+        local object=Instance.new(class)
+        for k,v in props or {} do object[k]=v end
+        object.Parent=parent;return object
+    end
+    local function corner(object,r) instance("UICorner",{CornerRadius=UDim.new(0,r or 7)},object) end
+    local function border(object,color) instance("UIStroke",{Color=color or Color3.fromRGB(54,54,60),Thickness=1},object) end
+    local C={bg=Color3.fromRGB(15,15,18),panel=Color3.fromRGB(25,25,29),row=Color3.fromRGB(31,31,36),text=Color3.fromRGB(232,232,237),muted=Color3.fromRGB(155,155,167),accent=Color3.fromRGB(180,151,238)}
+    local gui=instance("ScreenGui",{Name="TenshiFruitsV2",ResetOnSpawn=false,IgnoreGuiInset=true,DisplayOrder=90,ZIndexBehavior=Enum.ZIndexBehavior.Sibling})
+    state.gui=gui
+    local candidates={}
+    if type(gethui)=="function" then local ok,p=pcall(gethui);if ok and typeof(p)=="Instance" then table.insert(candidates,p) end end
+    local ok,core=pcall(function() return game:GetService("CoreGui") end)
+    if ok then table.insert(candidates,core) end
+    table.insert(candidates,lp:WaitForChild("PlayerGui",10))
+    local mounted=false
+    for _,p in candidates do
+        local success=pcall(function() gui.Parent=p end)
+        if success and gui.Parent==p then mounted=true;break end
+    end
+    assert(mounted,"No available GUI container")
+    local main=instance("Frame",{Size=UDim2.fromOffset(840,600),AnchorPoint=Vector2.new(.5,.5),Position=UDim2.fromScale(.5,.5),BackgroundColor3=C.bg,BorderSizePixel=0},gui)
+    corner(main,10);border(main)
+    local scale=instance("UIScale",{Scale=1},main)
+    local bar=instance("Frame",{Size=UDim2.new(1,0,0,48),BackgroundColor3=C.panel,BorderSizePixel=0},main);corner(bar,10)
+    local function label(parent,text,height,color,size)
+        return instance("TextLabel",{BackgroundTransparency=1,Text=text,TextColor3=color or C.text,Font=Enum.Font.Code,TextSize=size or 12,TextXAlignment=Enum.TextXAlignment.Left,TextYAlignment=Enum.TextYAlignment.Center,TextWrapped=true,Size=UDim2.new(1,0,0,height or 28)},parent)
+    end
+    local title=label(bar,"TENSHI FRUITS\nClient tools · v2",40,C.text,12);title.Position=UDim2.fromOffset(12,4);title.Size=UDim2.fromOffset(160,40)
+    local tabs=instance("Frame",{BackgroundTransparency=1,Position=UDim2.fromOffset(178,9),Size=UDim2.new(1,-224,0,30)},bar)
+    instance("UIListLayout",{FillDirection=Enum.FillDirection.Horizontal,Padding=UDim.new(0,5)},tabs)
+    local function button(parent,text,callback)
+        local b=instance("TextButton",{Text=text,TextColor3=C.text,Font=Enum.Font.Code,TextSize=12,BackgroundColor3=C.row,BorderSizePixel=0,AutoButtonColor=true,Size=UDim2.new(1,0,0,31)},parent)
+        corner(b,5);border(b);connect(b.Activated,function() local success,err=pcall(callback);if not success then log(err) end end);return b
+    end
+    local status=label(main,"Ready · gameplay integration not verified",24,C.muted,11);status.Position=UDim2.new(0,14,1,-29);status.Size=UDim2.new(1,-28,0,24)
+    local body=instance("Frame",{BackgroundTransparency=1,Position=UDim2.fromOffset(12,59),Size=UDim2.new(1,-24,1,-96)},main)
+    local pages={};local pageButtons={};local active
+    local function show(name)
+        for n,p in pages do p.Visible=n==name;pageButtons[n].BackgroundColor3=n==name and Color3.fromRGB(225,225,230) or C.row;pageButtons[n].TextColor3=n==name and C.bg or C.text end
+        active=name
+    end
+    local function page(name)
+        local p=instance("ScrollingFrame",{BackgroundTransparency=1,BorderSizePixel=0,Size=UDim2.fromScale(1,1),CanvasSize=UDim2.new(),AutomaticCanvasSize=Enum.AutomaticSize.Y,ScrollBarThickness=4,ScrollBarImageColor3=C.muted,Visible=false},body)
+        instance("UIListLayout",{FillDirection=Enum.FillDirection.Horizontal,Padding=UDim.new(0,10),SortOrder=Enum.SortOrder.LayoutOrder},p)
+        pages[name]=p
+        local b=button(tabs,name,function() show(name) end);b.Size=UDim2.fromOffset(name=="Miscellaneous" and 128 or 90,30);pageButtons[name]=b
+        local cols={}
+        for i=1,3 do
+            local col=instance("Frame",{Size=UDim2.new(1/3,-9,0,0),AutomaticSize=Enum.AutomaticSize.Y,BackgroundTransparency=1,LayoutOrder=i},p)
+            instance("UIListLayout",{Padding=UDim.new(0,10),SortOrder=Enum.SortOrder.LayoutOrder},col);cols[i]=col
+        end
+        return cols
+    end
+    local function card(col,name)
+        local f=instance("Frame",{Size=UDim2.new(1,-1,0,0),AutomaticSize=Enum.AutomaticSize.Y,BackgroundColor3=C.panel,BorderSizePixel=0},col);corner(f);border(f)
+        instance("UIPadding",{PaddingTop=UDim.new(0,8),PaddingBottom=UDim.new(0,10),PaddingLeft=UDim.new(0,10),PaddingRight=UDim.new(0,10)},f)
+        instance("UIListLayout",{Padding=UDim.new(0,7),SortOrder=Enum.SortOrder.LayoutOrder},f)
+        local h=label(f,name,25,C.text,13);h.Font=Enum.Font.GothamBold
+        local line=instance("Frame",{Size=UDim2.new(1,0,0,1),BackgroundColor3=Color3.fromRGB(56,56,62),BorderSizePixel=0},f)
+        return f
+    end
+    local toggles={}
+    local function toggle(parent,text,key,onChange)
+        local b
+        local function render() b.Text=text..(state.flags[key] and "   [ ON ]" or "   [ OFF ]");b.TextColor3=state.flags[key] and C.accent or C.muted end
+        b=button(parent,"",function() state.flags[key]=not state.flags[key];if onChange then onChange(state.flags[key]) end;render() end)
+        toggles[key]=render;render();return b
+    end
+    local function root() local ch=lp.Character;return ch and ch:FindFirstChild("HumanoidRootPart") end
+    local function character() local ch=lp.Character;local h=ch and ch:FindFirstChildOfClass("Humanoid");return ch,h end
+    local function tools()
+        local result={};for _,container in {lp:FindFirstChild("Backpack"),lp.Character} do
+            if container then for _,v in container:GetChildren() do if v:IsA("Tool") then table.insert(result,v) end end end
+        end
+        table.sort(result,function(a,b) return a.Name<b.Name end);return result
+    end
+    local function selectedTool() local t=tools();state.toolIndex=math.clamp(state.toolIndex,1,math.max(1,#t));return t[state.toolIndex] end
+    local function equip()
+        local tool=selectedTool();local ch,h=character();if tool and ch and h and tool.Parent~=ch then h:EquipTool(tool) end
+        return tool
+    end
+    local general=page("General")
+    local playerCard=card(general[1],"Player")
+    local playerInfo=label(playerCard,"Loading...",76,C.muted)
+    local weapon=card(general[1],"Tools")
+    local weaponText=label(weapon,"Selected: None",42,C.muted)
+    button(weapon,"Select next tool",function() local list=tools();if #list==0 then log("No tools in Backpack or Character");return end;state.toolIndex=state.toolIndex%#list+1;weaponText.Text="Selected: "..list[state.toolIndex].Name end)
+    button(weapon,"Equip selected",function() local t=equip();log(t and ("Equipped: "..t.Name) or "No tool available") end)
+    button(weapon,"Activate equipped tool",function() local ch=lp.Character;local t=ch and ch:FindFirstChildOfClass("Tool");if t then t:Activate();log("Tool activation requested; damage is controlled by the game server") else log("Equip a tool first") end end)
+    local info=card(general[2],"Build status")
+    label(info,"Working client tools: visuals, camera, tool selection, ESP, settings and live diagnostics.",88,C.muted)
+    label(info,"Auto Farm / Mastery / Raids need verified game-specific integration. This build does not claim those features.",105,Color3.fromRGB(226,188,115))
+    local function snapshot()
+        local result={placeId=game.PlaceId,gameId=game.GameId,jobId=game.JobId,roots={},containers={},playerData={}}
+        for _,container in {workspace,game:GetService("ReplicatedStorage")} do
+            local entries={};for _,child in container:GetChildren() do table.insert(entries,{name=child.Name,class=child.ClassName}) end
+            result.roots[container.Name]=entries
+        end
+        for _,name in {"Enemies","Map","NPCs","Boats"} do
+            local f=workspace:FindFirstChild(name);local items={}
+            if f then local children=f:GetChildren();for i=1,math.min(#children,40) do table.insert(items,{name=children[i].Name,class=children[i].ClassName}) end end
+            result.containers[name]=items
+        end
+        local remotes=game:GetService("ReplicatedStorage"):FindFirstChild("Remotes")
+        if remotes then local list={};for _,v in remotes:GetChildren() do table.insert(list,{name=v.Name,class=v.ClassName}) end;result.containers.Remotes=list end
+        local data=lp:FindFirstChild("Data")
+        if data then for _,v in data:GetChildren() do if v:IsA("ValueBase") then result.playerData[v.Name]=tostring(v.Value) end end end
+        return Http:JSONEncode(result)
+    end
+    local diagnostics=card(general[3],"Diagnostics")
+    button(diagnostics,"Copy game report",function() local report=snapshot();if type(setclipboard)=="function" then setclipboard(report);log("Copied game report") elseif type(writefile)=="function" then writefile("TenshiFruits-runtime.json",report);log("Saved TenshiFruits-runtime.json") else log("Clipboard and file APIs unavailable; no report exported") end end)
+    state.logLabel=label(diagnostics,"No errors",270,C.muted,10);state.logLabel.TextYAlignment=Enum.TextYAlignment.Top
+    local automatic=page("Automatic")
+    local at=card(automatic[1],"Tool management");toggle(at,"Auto equip selected","AutoEquip")
+    local pending=card(automatic[2],"Game integration")
+    label(pending,"Quest selection, mastery, race progression and sea events cannot be implemented from screenshots alone.",100,C.muted)
+    button(pending,"Inspect game data",function() log("Use Copy game report. It lists instance names only; it does not invoke game remotes.");show("General") end)
+    local controls=card(automatic[3],"Controller")
+    local function stopMovement() if state.tween then state.tween:Cancel();state.tween=nil end end
+    local function stopAll()
+        stopMovement();for key in state.flags do state.flags[key]=false end
+        for _,render in toggles do render() end
+        for _,guiObject in state.esp do guiObject:Destroy() end;table.clear(state.esp)
+        if state.visual.fovCamera and state.visual.fovCamera.Parent then state.visual.fovCamera.FieldOfView=state.visual.fov end
+        for k,v in state.visual do if k~="fov" and k~="fovCamera" then pcall(function() Lighting[k]=v end) end end
+        table.clear(state.visual);log("Stopped and restored client changes")
+    end
+    button(controls,"Stop all / Restore",stopAll)
+    local miscellaneous=page("Miscellaneous")
+    local esp=card(miscellaneous[1],"ESP")
+    toggle(esp,"Players","Players");toggle(esp,"Loaded enemies","Enemies");toggle(esp,"Fruit-named tools","Fruits")
+    label(esp,"Only replicated objects can be shown. Fruit labels are name-based candidates, not verified fruit spawns.",82,C.muted,11)
+    local visuals=card(miscellaneous[2],"Ambience")
+    local lightProperties={"Brightness","ClockTime","Ambient","OutdoorAmbient","GlobalShadows"}
+    toggle(visuals,"Fullbright","Fullbright",function(on)
+        if on then for _,k in lightProperties do state.visual[k]=Lighting[k] end;Lighting.Brightness=2;Lighting.ClockTime=14;Lighting.Ambient=Color3.fromRGB(180,180,180);Lighting.OutdoorAmbient=Color3.fromRGB(180,180,180);Lighting.GlobalShadows=false
+        else for _,k in lightProperties do if state.visual[k]~=nil then Lighting[k]=state.visual[k];state.visual[k]=nil end end end
+    end)
+    toggle(visuals,"No distance fog","NoFog",function(on)
+        if on then state.visual.FogStart=Lighting.FogStart;state.visual.FogEnd=Lighting.FogEnd;Lighting.FogStart=1e6;Lighting.FogEnd=1e6+1
+        else for _,k in {"FogStart","FogEnd"} do if state.visual[k]~=nil then Lighting[k]=state.visual[k];state.visual[k]=nil end end end
+    end)
+    local camera=card(miscellaneous[3],"Field of View")
+    toggle(camera,"Custom FOV","FOV",function(on)
+        local cam=workspace.CurrentCamera;if not cam then return end
+        if on then state.visual.fov=cam.FieldOfView;state.visual.fovCamera=cam;cam.FieldOfView=state.fov
+        elseif state.visual.fovCamera then state.visual.fovCamera.FieldOfView=state.visual.fov;state.visual.fovCamera=nil;state.visual.fov=nil end
+    end)
+    local fovText=label(camera,"80 degrees",28,C.muted)
+    button(camera,"Increase +5",function() state.fov=math.min(110,state.fov+5);fovText.Text=state.fov.." degrees";if state.flags.FOV and workspace.CurrentCamera then workspace.CurrentCamera.FieldOfView=state.fov end end)
+    button(camera,"Decrease -5",function() state.fov=math.max(40,state.fov-5);fovText.Text=state.fov.." degrees";if state.flags.FOV and workspace.CurrentCamera then workspace.CurrentCamera.FieldOfView=state.fov end end)
+    local travel=page("Teleport")
+    local islands=card(travel[1],"Loaded map locations")
+    local travelStatus=card(travel[2],"Travel status")
+    label(travelStatus,"Local movement requests only. The game server may reject movement. No server bypass is included.",94,C.muted)
+    local cancel=card(travel[3],"Controller");button(cancel,"Cancel movement",stopMovement)
+    local map=workspace:FindFirstChild("Map");local locationCount=0
+    if map then
+        local locations=map:GetChildren();table.sort(locations,function(a,b) return a.Name<b.Name end)
+        for _,location in locations do
+            if location:IsA("Model") or location:IsA("BasePart") then
+                locationCount+=1;if locationCount>35 then break end
+                button(islands,location.Name,function()
+                    local rp=root();if not rp or not location.Parent then log("Character/location unavailable");return end
+                    local pivot=location:IsA("Model") and location:GetPivot() or location.CFrame
+                    stopMovement();local distance=(rp.Position-pivot.Position).Magnitude
+                    state.tween=TweenService:Create(rp,TweenInfo.new(math.clamp(distance/180,.2,25),Enum.EasingStyle.Linear),{CFrame=pivot+CFrame.new(0,8,0).Position})
+                    state.tween:Play();log("Local movement requested: "..location.Name)
+                end)
+            end
+        end
+    end
+    if locationCount==0 then label(islands,"No supported Map models found. Use the game report instead of guessed coordinates.",90,C.muted) end
+    local settings=page("Settings")
+    local config=card(settings[1],"Configuration")
+    local configPath="TenshiFruitsV2-settings.json"
+    button(config,"Save settings",function()
+        assert(type(writefile)=="function","File saving unavailable in this runtime")
+        writefile(configPath,Http:JSONEncode({version=1,fov=state.fov}));log("Saved preferences; automation is never auto-enabled")
+    end)
+    button(config,"Load settings",function()
+        assert(type(readfile)=="function","File reading unavailable in this runtime")
+        local data=Http:JSONDecode(readfile(configPath));assert(type(data)=="table" and data.version==1,"Unsupported settings file")
+        assert(type(data.fov)=="number" and data.fov==data.fov,"Invalid FOV")
+        state.fov=math.clamp(data.fov,40,110);fovText.Text=state.fov.." degrees"
+        if state.flags.FOV and workspace.CurrentCamera then workspace.CurrentCamera.FieldOfView=state.fov end
+        log("Loaded preferences")
+    end)
+    local interface=card(settings[2],"Interface")
+    label(interface,"RightShift: show/hide\nDrag the title bar to move.\nClose restores client changes.",90,C.muted)
+    local server=card(settings[3],"Server")
+    local serverInfo=label(server,"",100,C.muted)
+    button(server,"Copy server ID",function() assert(type(setclipboard)=="function","Clipboard unavailable");setclipboard(game.JobId);log("Copied server ID") end)
+    local function espUpdate()
+        local wanted={};local counts=0;local rp=root()
+        local function add(part,text,color)
+            if not part or not part:IsA("BasePart") or counts>=80 then return end
+            if rp and (part.Position-rp.Position).Magnitude>2500 then return end
+            counts+=1;wanted[part]=true
+            local bill=state.esp[part]
+            if not bill then
+                bill=instance("BillboardGui",{Name="TenshiESP",Size=UDim2.fromOffset(180,28),AlwaysOnTop=true,Adornee=part,StudsOffset=Vector3.new(0,3,0)},gui)
+                local l=label(bill,"",28,color,12);l.Name="Caption";l.TextXAlignment=Enum.TextXAlignment.Center;l.TextStrokeTransparency=.3;state.esp[part]=bill
+            end
+            local caption=bill:FindFirstChild("Caption")
+            if caption then caption.Text=text..(rp and (" · "..math.floor((part.Position-rp.Position).Magnitude).." studs") or "");caption.TextColor3=color end
+        end
+        if state.flags.Players then for _,p in Players:GetPlayers() do if p~=lp and p.Character then add(p.Character:FindFirstChild("HumanoidRootPart"),p.DisplayName,Color3.fromRGB(170,190,255)) end end end
+        if state.flags.Enemies then local enemies=workspace:FindFirstChild("Enemies");if enemies then for _,e in enemies:GetChildren() do local h=e:FindFirstChildOfClass("Humanoid");if h and h.Health>0 then add(e:FindFirstChild("HumanoidRootPart"),e.Name,Color3.fromRGB(255,185,120)) end end end end
+        if state.flags.Fruits then for _,v in workspace:GetChildren() do if v:IsA("Tool") and v.Name:lower():find("fruit",1,true) then add(v:FindFirstChild("Handle"),v.Name,Color3.fromRGB(190,245,140)) end end end
+        for part,bill in state.esp do if not wanted[part] or not part.Parent then bill:Destroy();state.esp[part]=nil end end
+    end
+    local elapsed=0
+    connect(RunService.Heartbeat,function(dt)
+        if state.dead then return end
+        elapsed+=dt;if elapsed<.5 then return end;elapsed=0
+        local success,err=pcall(function()
+            local cam=workspace.CurrentCamera;if cam then scale.Scale=math.min(1,(cam.ViewportSize.X-24)/840,(cam.ViewportSize.Y-24)/600) end
+            local data=lp:FindFirstChild("Data");local level=data and data:FindFirstChild("Level")
+            playerInfo.Text="Player: "..lp.Name.."\nLevel: "..(level and tostring(level.Value) or "not exposed").."\nCharacter: "..(root() and "Ready" or "Loading")
+            serverInfo.Text="Place: "..game.PlaceId.."\nPlayers: "..#Players:GetPlayers().."\nJob: "..game.JobId
+            local t=selectedTool();weaponText.Text="Selected: "..(t and t.Name or "None")
+            if state.flags.AutoEquip then equip() end
+            espUpdate();status.Text="Client tools · "..#Players:GetPlayers().." players · "..active.." · RightShift to hide"
+        end)
+        if not success then status.Text="Error — open General / Diagnostics";if state.lastError~=tostring(err) then state.lastError=tostring(err);log(err) end end
+    end)
+    local dragging=false;local dragStart;local startPosition
+    connect(title.InputBegan,function(input) if input.UserInputType==Enum.UserInputType.MouseButton1 or input.UserInputType==Enum.UserInputType.Touch then dragging=true;dragStart=input.Position;startPosition=main.Position end end)
+    connect(UIS.InputEnded,function(input) if input.UserInputType==Enum.UserInputType.MouseButton1 or input.UserInputType==Enum.UserInputType.Touch then dragging=false end end)
+    connect(UIS.InputChanged,function(input) if dragging and (input.UserInputType==Enum.UserInputType.MouseMovement or input.UserInputType==Enum.UserInputType.Touch) then local d=input.Position-dragStart;main.Position=UDim2.new(startPosition.X.Scale,startPosition.X.Offset+d.X,startPosition.Y.Scale,startPosition.Y.Offset+d.Y) end end)
+    connect(UIS.InputBegan,function(input,processed) if not processed and input.KeyCode==Enum.KeyCode.RightShift then main.Visible=not main.Visible end end)
+    function state.destroy()
+        if state.dead then return end;state.dead=true
+        for _,c in state.connections do c:Disconnect() end;table.clear(state.connections)
+        stopAll();gui:Destroy()
+        if env.__TenshiFruitsV2==state then env.__TenshiFruitsV2=nil end
+    end
+    local close=button(bar,"×",state.destroy);close.Size=UDim2.fromOffset(28,28);close.Position=UDim2.new(1,-36,0,10)
+    connect(gui.Destroying,function() if not state.dead then state.destroy() end end)
+    show("General");log("Client tools initialized. Gameplay automation is not yet implemented.")
+end
+local ok,err=xpcall(boot,function(message) return debug.traceback(tostring(message),2) end)
+if not ok then
+    local env=getgenv and getgenv() or _G
+    local old=env.__TenshiFruitsV2
+    if old and old.destroy then pcall(old.destroy) elseif old and old.gui then pcall(function() old.gui:Destroy() end) end
+    warn("[Tenshi V2] Startup error:\n"..tostring(err))
+end
