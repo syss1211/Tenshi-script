@@ -12,7 +12,7 @@ local function boot()
     assert(lp,"Run in a Roblox client")
     local env=getgenv and getgenv() or _G
     if env.__TenshiFruitsV2 then pcall(env.__TenshiFruitsV2.destroy) end
-    local state: {[string]: any}={dead=false,connections={},esp={},visual={},tween=nil,logs={},flags={Players=false,Enemies=false,Fruits=false,FruitNotify=true,MasteryGoal=false,AutoFruit=false,NPCs=false,Chests=false,Boats=false,SeaBeasts=false,AutoChest=false,AutoQuest=false,AutoAura=false,AutoKen=false,AutoRace=false,AutoTransform=false,AutoStats=false,Fullbright=false,NoFog=false,FOV=false,AutoEquip=false,EnemyAssist=false},fov=80,toolIndex=1}
+    local state: {[string]: any}={dead=false,connections={},esp={},visual={},tween=nil,logs={},flags={Players=false,Enemies=false,Fruits=false,FruitNotify=true,MasteryGoal=false,AutoFruit=false,BossFarm=false,BossAllowHigher=false,NPCs=false,Chests=false,Boats=false,SeaBeasts=false,AutoChest=false,AutoQuest=false,AutoAura=false,AutoKen=false,AutoRace=false,AutoTransform=false,AutoStats=false,Fullbright=false,NoFog=false,FOV=false,AutoEquip=false,EnemyAssist=false},fov=80,toolIndex=1}
     env.__TenshiFruitsV2=state
     local function connect(signal,fn)
         local c=signal:Connect(fn);table.insert(state.connections,c);return c
@@ -74,7 +74,7 @@ local function boot()
         local p=instance("ScrollingFrame",{BackgroundTransparency=1,BorderSizePixel=0,Size=UDim2.fromScale(1,1),CanvasSize=UDim2.new(),AutomaticCanvasSize=Enum.AutomaticSize.Y,ScrollBarThickness=4,ScrollBarImageColor3=C.muted,Visible=false},body)
         instance("UIListLayout",{FillDirection=Enum.FillDirection.Horizontal,Padding=UDim.new(0,10),SortOrder=Enum.SortOrder.LayoutOrder},p)
         pages[name]=p
-        local b=button(tabs,name,function() show(name) end);b.Size=UDim2.fromOffset(80,30);pageButtons[name]=b
+        local b=button(tabs,name,function() show(name) end);b.Size=UDim2.fromOffset(72,30);pageButtons[name]=b
         local cols={}
         for i=1,3 do
             local col=instance("Frame",{Size=UDim2.new(1/3,-9,0,0),AutomaticSize=Enum.AutomaticSize.Y,BackgroundTransparency=1,LayoutOrder=i},p)
@@ -147,6 +147,7 @@ local function boot()
         if toggles.EnemyAssist then toggles.EnemyAssist() end
         if reason then log(reason) end
         if state.flags.MasteryGoal and state.stopMastery then task.defer(state.stopMastery,"Mastery stopped: "..tostring(reason)) end
+        if state.flags.BossFarm and state.stopBoss and not (state.bossAssistChanging and state.bossAssistChanging()) then task.defer(state.stopBoss,"Boss farm stopped: "..tostring(reason)) end
     end
     local function updateAssist()
         if not state.flags.EnemyAssist then return end
@@ -522,7 +523,7 @@ local function boot()
             local rp=root();state.recoveryCFrame=state.savedRecoveryCFrame or (rp and rp.CFrame)
             if game.PlaceId~=2753915549 then disableAssist("This test supports the reported First Sea place only");return end
             state.assistStatus="Starting";log("Enemy assist enabled. It does not accept quests or bypass server movement/combat checks.")
-        else state.assistStatus="Stopped";if state.flags.MasteryGoal and state.stopMastery then task.defer(state.stopMastery,"Mastery stopped: enemy assist turned off") end end
+        else state.assistStatus="Stopped";if state.flags.MasteryGoal and state.stopMastery then task.defer(state.stopMastery,"Mastery stopped: enemy assist turned off") end;if state.flags.BossFarm and state.stopBoss and not (state.bossAssistChanging and state.bossAssistChanging()) then task.defer(state.stopBoss,"Boss farm stopped: enemy assist turned off") end end
     end
     toggle(assist,"Enemy assist (test)","EnemyAssist",configureAssist)
     button(assist,"Set recovery position here",function()
@@ -709,6 +710,144 @@ local function boot()
     local mInfo=card(masteryPage[3],"Notes")
     label(mInfo,"Uses the Nearest enemy assist with the selected weapon, so target choice comes from the Automatic page. Stops when the weapon's real Level reaches the target. Fruit skill keys are not automated yet.",130,C.muted,11)
     refreshMastery()
+    -- Boss farming: verified source = Workspace._WorldOrigin.EnemySpawns parts named "<Name> [Lv. N] [Boss]".
+    -- Travel is done here while the boss is far; combat is delegated to Enemy assist once it is loaded nearby.
+    local bossPage=page("Boss")
+    local bList=card(bossPage[1],"Bosses (spawn data)")
+    local bListText=label(bList,"Loading...",120,C.muted,11)
+    local bGoal=card(bossPage[2],"Objective")
+    local bSel=label(bGoal,"Boss: none",28,C.muted)
+    local bKills=label(bGoal,"Kills target: 1",24,C.muted)
+    local bStatus=label(bGoal,"Stopped",60,C.muted,11)
+    local bSafety=card(bossPage[3],"Safety")
+    state.bossIndex=1;state.bossKillsTarget=1;state.bossKills=0
+    local function bossList()
+        local list={};local folder=workspace:FindFirstChild("_WorldOrigin") and workspace._WorldOrigin:FindFirstChild("EnemySpawns")
+        if not folder then return list end
+        for _,c in folder:GetChildren() do
+            if c:IsA("BasePart") and c.Name:find("%[Boss%]") then
+                local name,lvl=c.Name:match("^(.-)%s*%[Lv%.%s*(%d+)%]")
+                if name and lvl then table.insert(list,{spawn=c,name=name,level=tonumber(lvl)}) end
+            end
+        end
+        table.sort(list,function(a,b) if a.level~=b.level then return a.level<b.level end;return a.name<b.name end);return list
+    end
+    local function findBoss(b)
+        local folder=workspace:FindFirstChild("Enemies");if not folder then return nil end
+        local short=b.name:gsub("^The ","")
+        for _,m in folder:GetChildren() do
+            if m:IsA("Model") and (m.Name==b.name or m.Name==short or m.Name==b.spawn.Name or m:GetAttribute("DisplayName")==b.spawn.Name) then
+                local h=m:FindFirstChildOfClass("Humanoid");local r=m:FindFirstChild("HumanoidRootPart")
+                if h and h.Health>0 and r then return m,h,r end
+            end
+        end
+    end
+    local function currentBoss() local list=bossList();return list[math.clamp(state.bossIndex,1,math.max(1,#list))],list end
+    local function myLevel() local d=lp:FindFirstChild("Data");local l=d and d:FindFirstChild("Level");return l and l.Value or 0 end
+    local function refreshBoss()
+        local b,list=currentBoss();local rp=root();local lines={}
+        for i,e in list do
+            local d=rp and math.floor((rp.Position-e.spawn.Position).Magnitude) or -1
+            table.insert(lines,(i==state.bossIndex and "> " or "  ")..e.name.." Lv "..e.level.." · "..d.." studs"..(findBoss(e) and " · LOADED" or ""))
+        end
+        bListText.Text=#lines==0 and "No boss spawn data found" or table.concat(lines,"\n")
+        bSel.Text="Boss: "..(b and (b.name.." (Lv "..b.level..")") or "none")
+        bKills.Text="Kills target: "..state.bossKillsTarget.."  ·  done: "..state.bossKills
+    end
+    state.refreshBoss=refreshBoss
+    button(bGoal,"Select next boss",function()
+        if state.flags.BossFarm then log("Stop boss farming before changing boss");return end
+        local _,list=currentBoss();if #list==0 then log("No boss spawn data found");return end
+        state.bossIndex=state.bossIndex%#list+1;refreshBoss()
+    end)
+    button(bGoal,"Kills +1",function() state.bossKillsTarget=math.min(20,state.bossKillsTarget+1);refreshBoss() end)
+    button(bGoal,"Kills -1",function() state.bossKillsTarget=math.max(1,state.bossKillsTarget-1);refreshBoss() end)
+    button(bList,"Refresh",refreshBoss)
+    local bossGeneration=0
+    local bossAssistChange=false
+    local function setAssist(on)
+        if state.flags.EnemyAssist==on then return end
+        bossAssistChange=true
+        state.flags.EnemyAssist=on;configureAssist(on)
+        if toggles.EnemyAssist then toggles.EnemyAssist() end
+        bossAssistChange=false
+    end
+    state.bossAssistChanging=function() return bossAssistChange end
+    local function stopBoss(reason)
+        bossGeneration+=1
+        if state.flags.BossFarm then state.flags.BossFarm=false;if toggles.BossFarm then toggles.BossFarm() end end
+        if state.flags.EnemyAssist then setAssist(false) end
+        stopMovement();bStatus.Text=reason;log(reason);refreshBoss()
+    end
+    state.stopBoss=stopBoss
+    toggle(bSafety,"Allow bosses above my level","BossAllowHigher")
+    label(bSafety,"Off by default: refuses a boss whose level is above yours. Retreats at 40% HP and resumes at 85% (Enemy assist). Death or a stuck fight stops the run.",90,C.muted,11)
+    toggle(bGoal,"Boss farm","BossFarm",function(on)
+        if not on then stopBoss("Boss farm stopped");return end
+        local function refuse(msg) state.flags.BossFarm=false;task.defer(function() if toggles.BossFarm then toggles.BossFarm() end end);bStatus.Text=msg;log(msg) end
+        local busy=state.flags.AutoQuest and "Auto level quests" or state.flags.AutoChest and "Chest route" or state.flags.MasteryGoal and "Mastery objective" or state.flags.AutoFruit and "Auto collect fruit" or state.flags.EnemyAssist and "Enemy assist"
+        if busy then refuse("Stop "..busy.." first (only one task may control movement/combat)");return end
+        if game.PlaceId~=2753915549 then refuse("Boss farm supports the reported First Sea place only");return end
+        local b=currentBoss();if not b then refuse("No boss selected");return end
+        if b.level>myLevel() and not state.flags.BossAllowHigher then refuse(b.name.." is Lv "..b.level.." and you are Lv "..myLevel()..". Enable 'Allow bosses above my level' to override.");return end
+        if not selectedTool() then refuse("Select a usable tool first (General page)");return end
+        state.bossKills=0;bossGeneration+=1;local gen=bossGeneration
+        log("Boss farm started: "..b.name.." x"..state.bossKillsTarget)
+        task.spawn(function()
+            local waitStart=os.clock();local lastBoss;local travelStart=os.clock()
+            while state.flags.BossFarm and not state.dead and gen==bossGeneration do
+                local rp=root();local ch,h=character()
+                if not rp or not h or h.Health<=0 then
+                    if state.flags.EnemyAssist then setAssist(false) end
+                    stopBoss("Stopped: character died. Restart manually when ready.");return
+                end
+                local model,bh,br=findBoss(b)
+                if model then
+                    lastBoss=model;waitStart=os.clock()
+                    local d=(rp.Position-br.Position).Magnitude
+                    if d<600 then
+                        if state.targetName~=model.Name then state.targetName=model.Name;state.assistTarget=nil end
+                        if not state.flags.EnemyAssist then setAssist(true) end
+                        bStatus.Text="Fighting "..model.Name.." · HP "..math.ceil(bh.Health).." / "..math.ceil(bh.MaxHealth)
+                        if not state.flags.EnemyAssist then stopBoss("Stopped: Enemy assist could not start");return end
+                    else
+                        if state.flags.EnemyAssist then setAssist(false) end
+                        bStatus.Text="Travelling to "..model.Name.." · "..math.floor(d).." studs"
+                        if state.movementPurpose~="boss" or not state.tween or state.tween.PlaybackState==Enum.PlaybackState.Completed then
+                            stopMovement();state.movementPurpose="boss"
+                            state.tween=TweenService:Create(rp,TweenInfo.new(math.clamp(d/150,.2,30),Enum.EasingStyle.Linear),{CFrame=CFrame.new(br.Position+Vector3.new(0,25,40))})
+                            state.tween:Play()
+                        end
+                    end
+                else
+                    if lastBoss and lastBoss.Parent==nil or (lastBoss and not lastBoss:FindFirstChildOfClass("Humanoid")) or (lastBoss and lastBoss:FindFirstChildOfClass("Humanoid") and lastBoss:FindFirstChildOfClass("Humanoid").Health<=0) then
+                        state.bossKills+=1;log("Boss defeated: "..b.name.." ("..state.bossKills.."/"..state.bossKillsTarget..")");lastBoss=nil;refreshBoss()
+                        if state.bossKills>=state.bossKillsTarget then stopBoss("Completed: "..b.name.." x"..state.bossKills);return end
+                        if state.flags.EnemyAssist then setAssist(false) end
+                        waitStart=os.clock()
+                    end
+                    if state.flags.EnemyAssist then setAssist(false) end
+                    local d=(rp.Position-b.spawn.Position).Magnitude
+                    if d>300 then
+                        bStatus.Text="Travelling to spawn · "..math.floor(d).." studs"
+                        if os.clock()-travelStart>90 then stopBoss("Stopped: could not reach the spawn area in time");return end
+                        if state.movementPurpose~="boss" or not state.tween or state.tween.PlaybackState==Enum.PlaybackState.Completed then
+                            stopMovement();state.movementPurpose="boss"
+                            state.tween=TweenService:Create(rp,TweenInfo.new(math.clamp(d/150,.2,30),Enum.EasingStyle.Linear),{CFrame=CFrame.new(b.spawn.Position+Vector3.new(0,60,120))})
+                            state.tween:Play()
+                        end
+                    else
+                        stopMovement();travelStart=os.clock()
+                        local waited=math.floor(os.clock()-waitStart)
+                        bStatus.Text="At spawn; "..b.name.." not spawned. Waiting "..waited.."s / 300s"
+                        if waited>=300 then stopBoss("Stopped: boss did not spawn within 300s");return end
+                    end
+                end
+                task.wait(.5)
+            end
+        end)
+    end)
+    refreshBoss()
     -- Fruits: verified world spawn = Tool parented directly to Workspace with a Handle part and a "Fruit" model.
     local fruitsPage=page("Fruits")
     local fruitList=card(fruitsPage[1],"Fruits on map")
