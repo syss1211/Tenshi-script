@@ -1,8 +1,8 @@
 -- Tenshi Fruits V3 (versioned: see VERSION below): standalone client tools and runtime diagnostics.
 -- Gameplay automation is intentionally not claimed without verified integration.
 local function boot()
-    local VERSION="4.3"
-    local CHANGES="4.3  auto hit, fullbright/fog/FOV held on, icon drag fix\n4.2  auto save/load of preferences\n4.1  server hop + fruit hunt\n4.0  safe island travel (fly over, land on real ground)\n3.9  x hides to icon, unload in Settings, tab fixes\n3.8  floating launcher icon, mobile layout, anti-AFK\n3.7  travel speed control, fruit rarity\n3.6  fruit skill unlock levels\n3.5  saved mastery/boss targets\n3.4  auto collect fruit, tidier UI\n3.3  boss farming\n3.2  mastery\n3.1  fruits page"
+    local VERSION="4.4"
+    local CHANGES="4.4  fruit priority over leveling, run order\n4.3  auto hit, fullbright/fog/FOV held on, icon drag fix\n4.2  auto save/load of preferences\n4.1  server hop + fruit hunt\n4.0  safe island travel (fly over, land on real ground)\n3.9  x hides to icon, unload in Settings, tab fixes\n3.8  floating launcher icon, mobile layout, anti-AFK\n3.7  travel speed control, fruit rarity\n3.6  fruit skill unlock levels\n3.5  saved mastery/boss targets\n3.4  auto collect fruit, tidier UI\n3.3  boss farming\n3.2  mastery\n3.1  fruits page"
     if not game:IsLoaded() then game.Loaded:Wait() end
     local Players=game:GetService("Players")
     local RunService=game:GetService("RunService")
@@ -664,6 +664,7 @@ local function boot()
         end
     end
     local controls=card(automatic[3],"Controller")
+    label(controls,"Run order when several are on:\n1 Fruit on map (pauses leveling, collects, resumes)\n2 Boss farm / Mastery (own routes)\n3 Level quests + Enemy assist\n4 Chest route (stops when a fight starts)\nAuto hit yields to Enemy assist.",120,C.muted,11)
     
     local function stopAll()
         state.questGeneration=(state.questGeneration or 0)+1;state.questRequestPending=false;stopMovement();state.assistStatus="Stopped";state.questStatus="Stopped";state.questTravelling=false;chestInfo.Text="Stopped";state.assistTarget=nil;state.recovering=false;for key in state.flags do state.flags[key]=false end
@@ -1038,6 +1039,7 @@ local function boot()
         if state.flags.AutoChest then return "Chest route is running" end
         if state.flags.AutoQuest then return "Auto level quests is running" end
         if state.flags.MasteryGoal then return "Mastery objective is running" end
+        if state.flags.BossFarm then return "Boss farm is running" end
     end
     local function ownedFruitCount() local n=0;for _,t in tools() do if t:FindFirstChild("EatRemote") then n+=1 end end;return n end
     local function collectOne(e)
@@ -1064,7 +1066,15 @@ local function boot()
         table.clear(state.fruitSkip)
         task.spawn(function()
             while state.flags.AutoFruit and not state.dead do
-                local busy=busyReason();local cap=lp:FindFirstChild("Data") and lp.Data:FindFirstChild("FruitCap")
+                local busy=busyReason();local cap=lp:FindFirstChild("Data") and lp.Data:FindFirstChild("FruitCap");local resume
+                -- Priority: a fruit on the map beats plain leveling. Pause leveling, collect, then resume it.
+                if busy and (state.flags.AutoQuest or state.flags.EnemyAssist) and not (state.flags.AutoChest or state.flags.MasteryGoal or state.flags.BossFarm) and not (cap and ownedFruitCount()>=cap.Value) then
+                    local spotted;for _,e in worldFruits() do if not state.fruitSkip[e.tool] then spotted=e;break end end
+                    if spotted then
+                        resume=state.flags.AutoQuest and "AutoQuest" or "EnemyAssist"
+                        pcall(state.toggleApply[resume],false);busy=nil;collectInfo.Text="Fruit spotted: pausing leveling";log("Fruit spotted ("..spotted.name.."): leveling paused to collect it")
+                    end
+                end
                 if busy then collectInfo.Text="Waiting: "..busy
                 elseif cap and ownedFruitCount()>=cap.Value then collectInfo.Text="Waiting: fruit inventory full ("..cap.Value..")"
                 else
@@ -1077,6 +1087,7 @@ local function boot()
                         elseif state.flags.AutoFruit then state.fruitSkip[target.tool]=true;log("Skipped "..target.name..": "..tostring(why)) end
                     end
                 end
+                if resume then pcall(state.toggleApply[resume],true);log("Leveling resumed") end
                 task.wait(1)
             end
         end)
