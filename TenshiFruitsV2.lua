@@ -12,7 +12,7 @@ local function boot()
     assert(lp,"Run in a Roblox client")
     local env=getgenv and getgenv() or _G
     if env.__TenshiFruitsV2 then pcall(env.__TenshiFruitsV2.destroy) end
-    local state={dead=false,connections={},esp={},visual={},tween=nil,logs={},flags={Players=false,Enemies=false,Fruits=false,NPCs=false,Chests=false,Boats=false,SeaBeasts=false,AutoChest=false,Fullbright=false,NoFog=false,FOV=false,AutoEquip=false,EnemyAssist=false},fov=80,toolIndex=1}
+    local state: {[string]: any}={dead=false,connections={},esp={},visual={},tween=nil,logs={},flags={Players=false,Enemies=false,Fruits=false,NPCs=false,Chests=false,Boats=false,SeaBeasts=false,AutoChest=false,AutoQuest=false,AutoAura=false,AutoKen=false,AutoRace=false,AutoTransform=false,AutoStats=false,Fullbright=false,NoFog=false,FOV=false,AutoEquip=false,EnemyAssist=false},fov=80,toolIndex=1}
     env.__TenshiFruitsV2=state
     local function connect(signal,fn)
         local c=signal:Connect(fn);table.insert(state.connections,c);return c
@@ -20,7 +20,7 @@ local function boot()
     local function log(message)
         table.insert(state.logs,os.date("!%H:%M:%S").." | "..tostring(message))
         if #state.logs>12 then table.remove(state.logs,1) end
-        if state.logLabel then state.logLabel.Text=table.concat(state.logs,"\n") end
+        if state.logLabel then pcall(function()state.logLabel.Text=table.concat(state.logs,"\n")end) end
         warn("[Tenshi V2] "..tostring(message))
     end
     local function instance(class,props,parent)
@@ -34,10 +34,11 @@ local function boot()
     local gui=instance("ScreenGui",{Name="TenshiFruitsV2",ResetOnSpawn=false,IgnoreGuiInset=true,DisplayOrder=90,ZIndexBehavior=Enum.ZIndexBehavior.Sibling})
     state.gui=gui
     local candidates={}
+    local playerGui=lp:WaitForChild("PlayerGui",10)
+    if playerGui then table.insert(candidates,playerGui) end
     if type(gethui)=="function" then local ok,p=pcall(gethui);if ok and typeof(p)=="Instance" then table.insert(candidates,p) end end
     local ok,core=pcall(function() return game:GetService("CoreGui") end)
     if ok then table.insert(candidates,core) end
-    table.insert(candidates,lp:WaitForChild("PlayerGui",10))
     local mounted=false
     for _,p in candidates do
         local success=pcall(function() gui.Parent=p end)
@@ -51,7 +52,7 @@ local function boot()
     local function label(parent,text,height,color,size)
         return instance("TextLabel",{BackgroundTransparency=1,Text=text,TextColor3=color or C.text,Font=Enum.Font.Code,TextSize=size or 12,TextXAlignment=Enum.TextXAlignment.Left,TextYAlignment=Enum.TextYAlignment.Center,TextWrapped=true,Size=UDim2.new(1,0,0,height or 28)},parent)
     end
-    local title=label(bar,"TENSHI FRUITS\nClient tools · v2.3",40,C.text,12);title.Position=UDim2.fromOffset(12,4);title.Size=UDim2.fromOffset(160,40)
+    local title=label(bar,"TENSHI FRUITS\nClient tools · v2.4",40,C.text,12);title.Position=UDim2.fromOffset(12,4);title.Size=UDim2.fromOffset(160,40)
     local tabs=instance("Frame",{BackgroundTransparency=1,Position=UDim2.fromOffset(178,9),Size=UDim2.new(1,-224,0,30)},bar)
     instance("UIListLayout",{FillDirection=Enum.FillDirection.Horizontal,Padding=UDim.new(0,5)},tabs)
     local function button(parent,text,callback)
@@ -137,12 +138,13 @@ local function boot()
     state.targetName="Bandit"
     state.assistStatus="Stopped"
     local function disableAssist(reason)
-        state.flags.EnemyAssist=false;stopMovement();state.assistStatus=reason
+        state.questGeneration=(state.questGeneration or 0)+1;state.questRequestPending=false;state.flags.EnemyAssist=false;state.flags.AutoQuest=false;if toggles.AutoQuest then toggles.AutoQuest() end;stopMovement();state.assistStatus=reason
         if toggles.EnemyAssist then toggles.EnemyAssist() end
         if reason then log(reason) end
     end
     local function updateAssist()
         if not state.flags.EnemyAssist then return end
+        if state.flags.AutoQuest and (state.questTravelling or not state.activeQuestPlan) then return end
         local ch,h=character();local rp=root()
         if not ch or not h or h.Health<=0 or not rp then stopMovement();state.assistTarget=nil;state.inAttackRange=false;state.assistStatus="Waiting for respawn";return end
         local ratio=h.MaxHealth>0 and h.Health/h.MaxHealth or 1
@@ -204,7 +206,7 @@ local function boot()
             state.assistStatus="Tool activation: "..enemy.Name.." · HP "..math.ceil(enemyHumanoid.Health)
             if enemyHumanoid.Health<(state.observedHealth or enemyHumanoid.Health) then
                 state.session.damageObserved+=(state.observedHealth-enemyHumanoid.Health);state.noDamageSeconds=0;state.lastDamageAt=now
-            else state.noDamageSeconds=(state.noDamageSeconds or 0)+.5 end
+            else state.noDamageSeconds=(state.noDamageSeconds or 0)+(state.controllerDelta or .5) end
             state.observedHealth=enemyHumanoid.Health
             if (state.noDamageSeconds or 0)>12 then
                 disableAssist("Stopped: no enemy damage observed. Tool activation is not enough for this combat system.")
@@ -215,13 +217,203 @@ local function boot()
                 end
                 return
             end
-            if now-(state.lastAttackAt or 0)>=.7 then
+            if now-(state.lastAttackAt or 0)>=.15 then
                 state.lastAttackAt=now
                 local target=Vector3.new(enemyRoot.Position.X,rp.Position.Y,enemyRoot.Position.Z)
                 if (target-rp.Position).Magnitude>.1 then rp.CFrame=CFrame.lookAt(rp.Position,target) end
-                if tool.Parent==ch then tool:Activate() end
+                if tool.Parent==ch then
+                    if not state.combatControllerChecked then
+                        state.combatControllerChecked=true
+                        local controllers=game:GetService("ReplicatedStorage"):FindFirstChild("Controllers")
+                        local module=controllers and controllers:FindFirstChild("CombatController")
+                        if module then local ok,result=pcall(require,module);if ok and type(result)=="table" and type(result.Attack)=="function" then state.combatController=result end end
+                    end
+                    if state.combatController then state.combatController:Attack(tool) else tool:Activate() end
+                end
             end
         end
+    end
+    local function questPanel()
+        local pg=lp:FindFirstChild("PlayerGui");if not pg then return nil end
+        local hud=pg:FindFirstChild("HUDRoot");local rootUI=hud and hud:FindFirstChild("Root");local ui=rootUI and rootUI:FindFirstChild("HUD")
+        local safe=ui and ui:FindFirstChild("CoreSafeArea");local current=safe and safe:FindFirstChild("QuestWindow")
+        if current then return current end
+        local legacy=pg:FindFirstChild("Main");return legacy and legacy:FindFirstChild("Quest")
+    end
+    local function questCaption(panel)
+        local values={}
+        if panel then for _,item in panel:GetDescendants() do if item:IsA("TextLabel") then table.insert(values,item.Text) end end end
+        return table.concat(values," "):lower()
+    end
+    local function availableQuestPlans()
+        if not state.questDefinitions then
+            local rs=game:GetService("ReplicatedStorage")
+            local loader: any=require
+            state.questDefinitions=loader(rs:FindFirstChild("Quests"));state.guide=loader(rs:FindFirstChild("GuideModule"))
+        end
+        local data=lp:FindFirstChild("Data");local lv=data and data:FindFirstChild("Level");local level=lv and tonumber(lv.Value) or 0
+        local plans={}
+        for _,npc in state.guide.Data.NPCList do
+            local stages=state.questDefinitions[npc.InternalQuestName]
+            local wrongStarter=(npc.InternalQuestName=="MarineQuest" and lp.Team and lp.Team.Name~="Marines") or (npc.InternalQuestName=="BanditQuest1" and lp.Team and lp.Team.Name=="Marines")
+            if stages and not wrongStarter and typeof(npc.Position)=="Vector3" then for index,quest in stages do
+                if type(quest)=="table" and type(quest.LevelReq)=="number" and quest.LevelReq<=level and type(quest.Task)=="table" then
+                    for target,count in quest.Task do
+                        if type(target)=="string" and type(count)=="number" and count>1 then
+                            table.insert(plans,{key=npc.InternalQuestName,index=index,target=target,level=quest.LevelReq,npc=npc.NPCName,position=npc.Position})
+                        end
+                    end
+                end
+            end end
+        end
+        table.sort(plans,function(a,b)return a.level>b.level end);return plans
+    end
+    local function updateQuest()
+        if not state.flags.AutoQuest then return end
+        local rp=root();local ch,h=character();if not rp or not h or h.Health<=0 then state.questStatus="Waiting for character";state.questTravelling=true;return end
+        if state.recovering then state.questStatus="Combat recovery";return end
+        local panel=questPanel();local activeQuest=panel and panel.Visible
+        if activeQuest then
+            if not state.activeQuestPlan then
+                local caption=questCaption(panel)
+                for _,plan in availableQuestPlans() do if caption:find(plan.target:lower(),1,true) then state.activeQuestPlan=plan;break end end
+                if not state.activeQuestPlan then disableAssist("Existing quest is not a supported leveling quest; finish it manually");return end
+            end
+            local plan=state.activeQuestPlan;state.targetName=plan.target;state.questTravelling=false
+            if state.recoveryPlanKey~=plan.key then state.recoveryPlanKey=plan.key;state.recoveryCFrame=state.savedRecoveryCFrame or CFrame.new(plan.position+Vector3.new(0,0,4)) end
+            local enemy=nearestEnemy(workspace:FindFirstChild("Enemies"),rp.Position,plan.target)
+            if not enemy and (rp.Position-plan.position).Magnitude>40 then
+                state.questTravelling=true;state.questStatus="Returning to quest area: "..plan.npc
+                if state.movementPurpose~="quest-area" or not state.tween or state.tween.PlaybackState==Enum.PlaybackState.Completed then
+                    stopMovement();state.movementPurpose="quest-area"
+                    local distance=(rp.Position-plan.position).Magnitude
+                    state.tween=TweenService:Create(rp,TweenInfo.new(math.clamp(distance/100,.2,45),Enum.EasingStyle.Linear),{CFrame=CFrame.new(plan.position+Vector3.new(0,0,4))})
+                    state.tween:Play()
+                end
+                return
+            elseif state.movementPurpose=="quest-area" then stopMovement() end
+            state.questStatus="Quest: "..plan.target.." · level "..plan.level
+            return
+        end
+        state.activeQuestPlan=nil;state.questTravelling=true
+        local plan=state.pendingQuestPlan
+        if not plan then plan=availableQuestPlans()[1];state.pendingQuestPlan=plan;state.questTravelStartedAt=os.clock() end
+        if not plan then disableAssist("No eligible leveling quest found in the replicated guide");return end
+        local distance=(rp.Position-plan.position).Magnitude
+        if distance>8 then
+            state.questStatus="Getting quest: "..plan.npc.." · "..math.floor(distance).." studs"
+            if os.clock()-(state.questTravelStartedAt or os.clock())>45 then disableAssist("Quest travel timed out");return end
+            if state.movementPurpose~="quest" or not state.tween or state.tween.PlaybackState==Enum.PlaybackState.Completed then
+                stopMovement();state.movementPurpose="quest"
+                state.tween=TweenService:Create(rp,TweenInfo.new(math.clamp(distance/120,.2,35),Enum.EasingStyle.Linear),{CFrame=CFrame.new(plan.position+Vector3.new(0,0,4))})
+                state.tween:Play()
+            end
+            return
+        end
+        stopMovement();state.questStatus="Requesting "..plan.key.." / "..plan.index
+        if state.questRequestPending then
+            if os.clock()-(state.lastQuestRequest or os.clock())>12 then disableAssist("Quest request timed out; automation stopped") end
+            return
+        end
+        if os.clock()-(state.lastQuestRequest or 0)<5 then return end
+        state.questAttempts=(state.questAttempts or 0)+1
+        if state.questAttempts>3 then disableAssist("Quest was not accepted after three attempts");return end
+        state.questRequestPending=true;state.lastQuestRequest=os.clock();local generation=state.questGeneration or 0
+        task.spawn(function()
+            local ok,result=pcall(function()
+                local remotes: any=game:GetService("ReplicatedStorage"):FindFirstChild("Remotes")
+                assert(remotes and remotes:FindFirstChild("CommF_"),"Quest remote unavailable")
+                return remotes.CommF_:InvokeServer("StartQuest",plan.key,plan.index)
+            end)
+            if state.dead or generation~=(state.questGeneration or 0) then return end
+            state.questRequestPending=false
+            if ok and result==0 then state.activeQuestPlan=plan;state.pendingQuestPlan=nil;state.questAttempts=0;log("Accepted quest: "..plan.target)
+            elseif not ok then log("Quest request failed: "..tostring(result)) end
+        end)
+    end
+    local raceTools={"Last Resort","Agility","Water Body","Heavenly Blood","Heightened Senses","Energy Core","Primordial Reign"}
+    local function hasInventoryItem(name)
+        local bp=lp:FindFirstChild("Backpack");local ch=lp.Character
+        return (bp and bp:FindFirstChild(name)) or (ch and ch:FindFirstChild(name))
+    end
+    local function abilityOwned(key)
+        local ch=lp.Character;if not ch then return false end
+        if key=="AutoAura" then return ch:HasTag("Buso") end
+        if key=="AutoKen" then return ch:HasTag("Ken") end
+        if key=="AutoRace" then for _,name in raceTools do if hasInventoryItem(name) then return true end end;return false end
+        if key=="AutoTransform" then return hasInventoryItem("Awakening")~=nil end
+        return false
+    end
+    local function setAbility(key,on)
+        if on and not abilityOwned(key) then
+            state.flags[key]=false;if toggles[key] then toggles[key]() end
+            log(key..": locked on this account. Learn/unlock the ability normally first.");return false
+        end
+        state.flags[key]=on;return on
+    end
+    state.abilityRequests={};state.abilityPending={}
+    local function requestAbility(key,cooldown,fn)
+        if state.abilityPending[key] or os.clock()-(state.abilityRequests[key] or 0)<cooldown then return end
+        state.abilityRequests[key]=os.clock();state.abilityPending[key]=true
+        task.spawn(function()
+            local ok,err=pcall(fn);state.abilityPending[key]=nil
+            if not ok and not state.dead then state.flags[key]=false;if toggles[key] then toggles[key]() end;log(key.." failed: "..tostring(err)) end
+        end)
+    end
+    local function updateAbilities()
+        local ch,h=character();if not ch or not h or h.Health<=0 then return end
+        local rs=game:GetService("ReplicatedStorage");local remotes: any=rs:FindFirstChild("Remotes")
+        if not remotes then return end
+        if state.flags.AutoAura and abilityOwned("AutoAura") and not ch:FindFirstChild("HasBuso") then
+            requestAbility("AutoAura",5,function()remotes.CommF_:InvokeServer("Buso")end)
+        end
+        if state.flags.AutoKen and abilityOwned("AutoKen") and not ch:FindFirstChild("KenDisabled") then
+            local loader: any=require;local globalModule=rs:FindFirstChild("Global")
+            if globalModule then
+                local om=loader(globalModule).OM
+                if om and not om.active and (lp:GetAttribute("KenDodgesLeft") or 1)>0 then
+                    requestAbility("AutoKen",10,function()om:setActive(true);remotes.CommE:FireServer("Ken",true)end)
+                end
+            end
+        end
+        if state.flags.AutoRace and abilityOwned("AutoRace") and state.flags.EnemyAssist and not state.recovering then
+            requestAbility("AutoRace",20,function()remotes.CommE:FireServer("ActivateAbility")end)
+        end
+        if state.flags.AutoTransform and abilityOwned("AutoTransform") then
+            local energy=ch:FindFirstChild("RaceEnergy");local transformed=ch:FindFirstChild("RaceTransformed")
+            if energy and energy.Value>=1 and transformed and not transformed.Value then
+                requestAbility("AutoTransform",10,function()
+                    local events=rs:FindFirstChild("Events");local event=events and events:FindFirstChild("ActivateRaceV4")
+                    assert(event and event:IsA("BindableEvent"),"Transformation event unavailable");event:Fire()
+                end)
+            end
+        end
+    end
+    state.statKey="Melee"
+    local function investPoint(key)
+        local data=lp:FindFirstChild("Data");local points=data and data:FindFirstChild("Points");local stats=data and data:FindFirstChild("Stats")
+        local selected=stats and stats:FindFirstChild(key);local level=selected and selected:FindFirstChild("Level")
+        assert(points and points.Value>=1,"No unspent stat points")
+        assert(level,"Unknown stat selection")
+        local before={points=points.Value,level=level.Value}
+        local remotes: any=game:GetService("ReplicatedStorage"):FindFirstChild("Remotes")
+        assert(remotes and remotes:FindFirstChild("CommF_"),"Stat remote unavailable")
+        local response=remotes.CommF_:InvokeServer("AddPoint",key,1)
+        return {key=key,before=before,after={points=points.Value,level=level.Value},response=response}
+    end
+    local function updateStats()
+        if not state.flags.AutoStats or state.statPending or os.clock()-(state.lastStatRequest or 0)<1 then return end
+        local data=lp:FindFirstChild("Data");local points=data and data:FindFirstChild("Points")
+        if not points or points.Value<1 then return end
+        state.lastStatRequest=os.clock();state.statPending=true
+        task.spawn(function()
+            local ok,result=pcall(investPoint,state.statKey);state.statPending=false
+            if not ok then state.flags.AutoStats=false;if toggles.AutoStats then toggles.AutoStats() end;log(result)
+            elseif result.after.points>=result.before.points then
+                state.statFailures=(state.statFailures or 0)+1
+                if state.statFailures>=3 then state.flags.AutoStats=false;if toggles.AutoStats then toggles.AutoStats() end;log("Stat investment not confirmed; stopped") end
+            else state.statFailures=0 end
+        end)
     end
     local general=page("General")
     local playerCard=card(general[1],"Player")
@@ -233,7 +425,7 @@ local function boot()
     button(weapon,"Activate equipped tool",function() local ch=lp.Character;local t=ch and ch:FindFirstChildOfClass("Tool");if t then t:Activate();log("Tool activation requested; damage is controlled by the game server") else log("Equip a tool first") end end)
     local info=card(general[2],"Build status")
     label(info,"Client tools plus experimental nearest-enemy assist using loaded Workspace.Enemies models.",88,C.muted)
-    label(info,"Enemy assist requests movement and normal Tool activation. Auto quests, mastery and raids are not implemented.",105,Color3.fromRGB(226,188,115))
+    label(info,"Enemy assist requests movement and normal Tool activation. First Sea leveling uses the game quest guide. Higher-sea events are not verified.",105,Color3.fromRGB(226,188,115))
     local function snapshot()
         local result={placeId=game.PlaceId,gameId=game.GameId,jobId=game.JobId,roots={},containers={},playerData={}}
         for _,container in {workspace,game:GetService("ReplicatedStorage")} do
@@ -252,7 +444,7 @@ local function boot()
         result.tools={}
         for _,tool in tools() do table.insert(result.tools,{name=tool.Name,tooltip=tool.ToolTip}) end
         result.questUI={}
-        local pg=lp:FindFirstChild("PlayerGui");local mainUI=pg and pg:FindFirstChild("Main");local quest=mainUI and mainUI:FindFirstChild("Quest")
+        local quest=questPanel()
         if quest then
             result.questVisible=quest.Visible
             for _,item in quest:GetDescendants() do
@@ -297,6 +489,18 @@ local function boot()
     state.logLabel=label(diagnostics,"No errors",270,C.muted,10);state.logLabel.TextYAlignment=Enum.TextYAlignment.Top
     local automatic=page("Automatic")
     local at=card(automatic[1],"Tool management");toggle(at,"Auto equip selected","AutoEquip")
+    local leveling=card(automatic[1],"First Sea leveling")
+    toggle(leveling,"Auto level quests","AutoQuest",function(on)
+        if on then
+            assert(game.PlaceId==2753915549,"First Sea only for this tested build")
+            state.questGeneration=(state.questGeneration or 0)+1;state.questRequestPending=false;state.questStatus="Starting";state.activeQuestPlan=nil;state.pendingQuestPlan=nil;state.questAttempts=0;state.questTravelling=true
+            state.flags.AutoChest=false;if toggles.AutoChest then toggles.AutoChest() end
+            stopMovement();state.assistTarget=nil;state.recovering=false;local rp=root();state.recoveryCFrame=state.savedRecoveryCFrame or (rp and rp.CFrame)
+            state.flags.EnemyAssist=true;if toggles.EnemyAssist then toggles.EnemyAssist() end
+        else disableAssist("Auto leveling stopped");state.questTravelling=false end
+    end)
+    local questInfo=label(leveling,"Stopped",75,C.muted,11)
+    label(leveling,"Uses the game's own quest definitions and NPC positions. Existing unrelated quests are preserved. No purchases are made.",100,C.muted,11)
     local assist=card(automatic[2],"Nearest enemy assist")
     local selectedLabel=label(assist,"Target: Bandit",30,C.muted)
     button(assist,"Target nearest (any)",function() state.targetName="Any loaded enemy";state.assistTarget=nil;stopMovement();selectedLabel.Text="Target: nearest loaded enemy" end)
@@ -323,7 +527,21 @@ local function boot()
     local assistInfo=label(assist,"Stopped",75,C.muted,11)
     label(assist,"Select a melee/sword tool. Locks one target and faces it. Retreats to starting position below 40% HP; resumes at 85%. Start from a clear, safe area.",106,C.muted,11)
     local features=card(automatic[1],"Advanced progression")
-    label(features,"Aura / Ken / Race abilities: not connected. Your report contains remote names, not their required arguments.",108,C.muted,11)
+    toggle(features,"Auto Aura","AutoAura",function(on)setAbility("AutoAura",on)end)
+    toggle(features,"Auto Ken","AutoKen",function(on)setAbility("AutoKen",on)end)
+    toggle(features,"Auto activate race","AutoRace",function(on)setAbility("AutoRace",on)end)
+    toggle(features,"Auto transform race","AutoTransform",function(on)setAbility("AutoTransform",on)end)
+    local abilityInfo=label(features,"Checking learned abilities",92,C.muted,11)
+    label(features,"Uses learned abilities only. No unlocking, purchasing or cooldown bypass. Race activation runs during combat.",100,C.muted,11)
+    local statCard=card(automatic[1],"Stat allocation")
+    local statLabel=label(statCard,"Selected: Melee",32,C.muted)
+    button(statCard,"Select next stat",function()
+        assert(not state.flags.AutoStats,"Stop Auto stats before changing selection")
+        local keys={"Melee","Defense","Sword","Gun","Demon Fruit"};local index=table.find(keys,state.statKey) or 1
+        state.statKey=keys[index%#keys+1];statLabel.Text="Selected: "..state.statKey
+    end)
+    toggle(statCard,"Auto stats","AutoStats",function(on)if on then log("Auto stats enabled: unspent points will be invested in "..state.statKey) end end)
+    label(statCard,"Uses unspent stat points, one at a time. Off by default. These are normal permanent character stat investments.",108,C.muted,11)
     local worlds=card(automatic[1],"Worlds & races")
     label(worlds,"Auto Second / Third Sea, Race V2 / V3 / V4 and Gear: not connected. These require quest progress and tested game-specific actions.",120,C.muted,11)
     local bosses=card(automatic[3],"Bosses & events")
@@ -331,16 +549,17 @@ local function boot()
     local sea=card(automatic[3],"Sea & materials")
     label(sea,"Sea Beast, Terror Shark, boats, swords and material quests: not connected. No purchases or remote calls are made by these status cards.",120,C.muted,11)
     local pending=card(automatic[2],"Game integration")
-    label(pending,"Your report confirms Enemies, NPCs and map locations. Remote argument contracts are still unknown; automatic quests and raids remain unavailable.",100,C.muted)
+    label(pending,"Your report confirms Enemies, NPCs and map locations. CombatController and StartQuest are connected from the current game scripts. Higher-sea raid progression remains unverified.",100,C.muted)
     button(pending,"Inspect game data",function() log("Use Copy game report. It lists instance names only; it does not invoke game remotes.");show("General") end)
     local chestCard=card(automatic[1],"Chest route (test)")
-    toggle(chestCard,"Auto chest route","AutoChest",function(on)
+    local function configureChest(on)
         stopMovement();state.chestTarget=nil;state.chestArrivedAt=nil
         if on then
             if state.flags.EnemyAssist then disableAssist("Enemy assist stopped for chest route") end
             log("Chest route test started. Collection is verified only by object removal; purchases are never made.")
         end
-    end)
+    end
+    toggle(chestCard,"Auto chest route","AutoChest",configureChest)
     local chestInfo=label(chestCard,"Stopped",70,C.muted,11)
     local function stopChest(reason)
         state.flags.AutoChest=false;state.chestTarget=nil;stopMovement();chestInfo.Text=reason
@@ -360,7 +579,7 @@ local function boot()
         local part=state.chestTarget;local distance=part and (rp.Position-part.Position).Magnitude or 2500
         if not part then
             for _,chest in folder:GetChildren() do
-                local candidate=chest:IsA("BasePart") and chest or chest:FindFirstChildWhichIsA("BasePart",true)
+                local candidate=chest:IsA("BasePart") and chest or (chest:FindFirstChild("RootPart") or chest:FindFirstChildWhichIsA("BasePart",true))
                 if candidate then local d=(rp.Position-candidate.Position).Magnitude;if d<distance then part=candidate;distance=d end end
             end
             state.chestTarget=part;state.chestStartedAt=os.clock()
@@ -383,7 +602,7 @@ local function boot()
     local controls=card(automatic[3],"Controller")
     
     local function stopAll()
-        stopMovement();state.assistStatus="Stopped";state.assistTarget=nil;state.recovering=false;for key in state.flags do state.flags[key]=false end
+        state.questGeneration=(state.questGeneration or 0)+1;state.questRequestPending=false;stopMovement();state.assistStatus="Stopped";state.questStatus="Stopped";state.questTravelling=false;chestInfo.Text="Stopped";state.assistTarget=nil;state.recovering=false;for key in state.flags do state.flags[key]=false end
         for _,render in toggles do render() end
         for _,guiObject in state.esp do guiObject:Destroy() end;table.clear(state.esp)
         if state.visual.fovCamera and state.visual.fovCamera.Parent then state.visual.fovCamera.FieldOfView=state.visual.fov end
@@ -391,6 +610,15 @@ local function boot()
         table.clear(state.visual);log("Stopped and restored client changes")
     end
     button(controls,"Stop all / Restore",stopAll)
+    local function returnToRecovery()
+        stopAll();local rp=root();assert(rp,"Character unavailable")
+        local anchor=state.savedRecoveryCFrame or state.recoveryCFrame
+        assert(anchor,"Set a recovery position or start a quest first")
+        state.tween=TweenService:Create(rp,TweenInfo.new(math.clamp((rp.Position-anchor.Position).Magnitude/100,.2,35),Enum.EasingStyle.Linear),{CFrame=anchor})
+        state.tween:Play();log("Returning to recovery position")
+        return true
+    end
+    button(controls,"Return to recovery",returnToRecovery)
     local miscellaneous=page("Miscellaneous")
     local esp=card(miscellaneous[1],"ESP")
     toggle(esp,"Players","Players");toggle(esp,"Loaded enemies","Enemies");toggle(esp,"Loaded NPCs","NPCs");toggle(esp,"Loaded chests","Chests");toggle(esp,"Loaded boats","Boats");toggle(esp,"Loaded sea beasts","SeaBeasts");toggle(esp,"Fruit-named tools","Fruits")
@@ -419,6 +647,27 @@ local function boot()
     local travelStatus=card(travel[2],"Travel status")
     label(travelStatus,"Local movement requests only. The game server may reject movement. No server bypass is included.",94,C.muted)
     local cancel=card(travel[3],"Controller");button(cancel,"Cancel movement",function() stopChest("Stopped");disableAssist("Stopped");stopMovement() end)
+    local seas=card(travel[3],"Unlocked sea travel")
+    local function requestSea(destination)
+        local data=lp:FindFirstChild("Data");local level=data and data:FindFirstChild("Level")
+        local remotes: any=game:GetService("ReplicatedStorage"):FindFirstChild("Remotes")
+        assert(remotes and remotes:FindFirstChild("CommF_"),"Travel remote unavailable")
+        if destination=="First Sea" then
+            if game.PlaceId==2753915549 then log("Already in First Sea");return false end
+            stopAll();return remotes.CommF_:InvokeServer("TravelMain")
+        end
+        assert(level and level.Value>=700,"Reach at least level 700 and unlock sea travel normally first")
+        local progress,argument,command
+        if destination=="Second Sea" then progress,argument,command="DressrosaQuestProgress","Dressrosa","TravelDressrosa"
+        elseif destination=="Third Sea" then progress,argument,command="ZQuestProgress","Zou","TravelZou"
+        else error("Unknown sea") end
+        assert(remotes.CommF_:InvokeServer(progress,argument)==0,"This sea's travel quest is not unlocked")
+        stopAll();return remotes.CommF_:InvokeServer(command)
+    end
+    button(seas,"First Sea",function()requestSea("First Sea")end)
+    button(seas,"Second Sea (unlocked)",function()requestSea("Second Sea")end)
+    button(seas,"Third Sea (unlocked)",function()requestSea("Third Sea")end)
+    label(seas,"Uses the game's travel checks. Does not complete sea-unlock quests. Successful travel needs separate testing on an eligible account.",110,C.muted,11)
     local map=workspace:FindFirstChild("Map");local locationCount=0
     if map then
         local locations=map:GetChildren();table.sort(locations,function(a,b) return a.Name<b.Name end)
@@ -462,15 +711,19 @@ local function boot()
     local configPath="TenshiFruitsV2-settings.json"
     button(config,"Save settings",function()
         assert(type(writefile)=="function","File saving unavailable in this runtime")
-        writefile(configPath,Http:JSONEncode({version=1,fov=state.fov}));log("Saved preferences; automation is never auto-enabled")
+        writefile(configPath,Http:JSONEncode({version=2,fov=state.fov,toolName=state.toolName,targetName=state.targetName,statKey=state.statKey}));log("Saved preferences; automation is never auto-enabled")
     end)
     button(config,"Load settings",function()
         assert(type(readfile)=="function","File reading unavailable in this runtime")
-        local data=Http:JSONDecode(readfile(configPath));assert(type(data)=="table" and data.version==1,"Unsupported settings file")
+        stopAll()
+        local data=Http:JSONDecode(readfile(configPath));assert(type(data)=="table" and (data.version==1 or data.version==2),"Unsupported settings file")
         assert(type(data.fov)=="number" and data.fov==data.fov,"Invalid FOV")
         state.fov=math.clamp(data.fov,40,110);fovText.Text=state.fov.." degrees"
         if state.flags.FOV and workspace.CurrentCamera then workspace.CurrentCamera.FieldOfView=state.fov end
-        log("Loaded preferences")
+        if type(data.toolName)=="string" then for _,tool in tools() do if tool.Name==data.toolName then state.toolName=tool.Name;break end end end
+        if type(data.targetName)=="string" and (data.targetName=="Any loaded enemy" or table.find(enemyNames(),data.targetName)) then state.targetName=data.targetName;selectedLabel.Text="Target: "..state.targetName end
+        if type(data.statKey)=="string" and table.find({"Melee","Defense","Sword","Gun","Demon Fruit"},data.statKey) then state.statKey=data.statKey;statLabel.Text="Selected: "..state.statKey end
+        log("Loaded preferences; automation is stopped")
     end)
     local interface=card(settings[2],"Interface")
     label(interface,"RightShift: show/hide\nDrag the title bar to move.\nClose restores client changes.",90,C.muted)
@@ -502,7 +755,7 @@ local function boot()
         if state.flags.Chests then
             local folder=workspace:FindFirstChild("ChestModels")
             if folder then for _,chest in folder:GetChildren() do
-                local part=chest:IsA("BasePart") and chest or chest:FindFirstChildWhichIsA("BasePart",true)
+                local part=chest:IsA("BasePart") and chest or (chest:FindFirstChild("RootPart") or chest:FindFirstChildWhichIsA("BasePart",true))
                 add(part,chest.Name,Color3.fromRGB(255,215,100))
             end end
         end
@@ -517,7 +770,7 @@ local function boot()
     local elapsed=0
     connect(RunService.Heartbeat,function(dt)
         if state.dead then return end
-        elapsed+=dt;if elapsed<.5 then return end;elapsed=0
+        elapsed+=dt;if elapsed<.2 then return end;state.controllerDelta=elapsed;elapsed=0
         local success,err=pcall(function()
             local cam=workspace.CurrentCamera
             if cam then
@@ -537,15 +790,21 @@ local function boot()
             serverInfo.Text=(game.PlaceId==2753915549 and "Map: First Sea\n" or "").."Place: "..game.PlaceId.."\nPlayers: "..#Players:GetPlayers().."\nJob: "..game.JobId
             local t=selectedTool();weaponText.Text="Selected: "..(t and t.Name or "None")
             if state.flags.AutoEquip then equip() end
-            updateAssist();assistInfo.Text=state.assistStatus;updateChest()
+            updateQuest();questInfo.Text=state.questStatus or "Stopped";updateAssist();assistInfo.Text=state.assistStatus;updateChest();updateAbilities();updateStats()
+            if lp.Character then
+                abilityInfo.Text="Aura: "..(abilityOwned("AutoAura") and "learned" or "locked").." | Ken: "..(abilityOwned("AutoKen") and "learned" or "locked").."\nRace ability: "..(abilityOwned("AutoRace") and "unlocked" or "locked").."\nTransformation: "..(abilityOwned("AutoTransform") and "unlocked" or "locked")
+            end
             local lines={"Damage observed: "..math.floor(state.session.damageObserved),"Defeats observed: "..state.session.defeatsObserved,"Chests disappeared: "..state.session.chestsRemoved}
             if data then for _,key in {"Level","Exp","Beli"} do local value=data:FindFirstChild(key);local number=value and tonumber(value.Value)
                 if number then sessionStart[key]=sessionStart[key] or number;table.insert(lines,key..": "..number.." (change "..(number-sessionStart[key])..")") end
             end end
             sessionInfo.Text=table.concat(lines,"\n")
-            espUpdate();status.Text="Client tools · "..#Players:GetPlayers().." players · "..active.." · RightShift to hide"
+            if os.clock()-(state.lastEspUpdate or 0)>=.5 then state.lastEspUpdate=os.clock();espUpdate() end;status.Text="Client tools · "..#Players:GetPlayers().." players · "..active.." · RightShift to hide"
         end)
-        if not success then status.Text="Error — open General / Diagnostics";if state.lastError~=tostring(err) then state.lastError=tostring(err);log(err) end end
+        if not success then
+            stopMovement();state.flags.EnemyAssist=false;state.flags.AutoQuest=false;state.flags.AutoChest=false
+            for _,key in {"EnemyAssist","AutoQuest","AutoChest"} do if toggles[key] then pcall(toggles[key]) end end
+            if state.lastError~=tostring(err) then state.lastError=tostring(err);log(err) end;pcall(function()status.Text="Error — open General / Diagnostics"end) end
     end)
     local dragging=false;local dragStart;local startPosition
     connect(title.InputBegan,function(input) if input.UserInputType==Enum.UserInputType.MouseButton1 or input.UserInputType==Enum.UserInputType.Touch then dragging=true;dragStart=input.Position;startPosition=main.Position end end)
@@ -562,6 +821,7 @@ local function boot()
     connect(gui.Destroying,function() if not state.dead then state.destroy() end end)
     state.api={
         stop=stopAll,
+        returnToRecovery=returnToRecovery,
         startEnemy=function(name)
             assert(not state.dead,"UI was closed")
             assert(type(name)=="string" and (name=="Any loaded enemy" or table.find(enemyNames(),name)),"Target is not currently loaded")
@@ -575,13 +835,31 @@ local function boot()
         status=function()
             local ch,h=character();local rp=root();local data=lp:FindFirstChild("Data");local values={}
             if data then for _,key in {"Level","Exp","Beli"} do local v=data:FindFirstChild(key);values[key]=v and tonumber(v.Value) end end
-            return {version="2.3",enabled=state.flags.EnemyAssist,target=state.targetName,status=state.assistStatus,
+            return {version="2.4",enabled=state.flags.EnemyAssist,target=state.targetName,status=state.assistStatus,
                 health=h and h.Health,maxHealth=h and h.MaxHealth,position=rp and {x=rp.Position.X,y=rp.Position.Y,z=rp.Position.Z},
-                session=table.clone(state.session),playerData=values}
+                session=table.clone(state.session),playerData=values,quest={enabled=state.flags.AutoQuest,status=state.questStatus,active=state.activeQuestPlan and state.activeQuestPlan.key,pending=state.pendingQuestPlan and state.pendingQuestPlan.key},chest={enabled=state.flags.AutoChest,status=chestInfo.Text}}
         end,
+        startLeveling=function()
+            assert(game.PlaceId==2753915549,"Tested First Sea place required");assert(root() and selectedTool(),"Character/tool unavailable")
+            state.questGeneration=(state.questGeneration or 0)+1;state.questRequestPending=false;state.flags.AutoQuest=true;state.activeQuestPlan=nil;state.pendingQuestPlan=nil;state.questAttempts=0;state.questTravelling=true
+            state.flags.AutoChest=false;if toggles.AutoChest then toggles.AutoChest() end
+            state.flags.EnemyAssist=true;state.assistTarget=nil;state.recovering=false;state.recoveryCFrame=state.savedRecoveryCFrame or root().CFrame
+            if toggles.AutoQuest then toggles.AutoQuest() end;if toggles.EnemyAssist then toggles.EnemyAssist() end
+            return true
+        end,
+        setAbility=function(key,on)
+            assert(key=="AutoAura" or key=="AutoKen" or key=="AutoRace" or key=="AutoTransform","Unknown ability")
+            local enabled=setAbility(key,on);if toggles[key] then toggles[key]() end;return enabled
+        end,
+        startChest=function()
+            assert(root(),"Character unavailable");state.flags.AutoChest=true;configureChest(true)
+            if toggles.AutoChest then toggles.AutoChest() end;return true
+        end,
+        investPoint=investPoint,
+        requestSea=requestSea,
         report=snapshot,
     }
-    show("General");log("V2.3 ready. Enemy assist is experimental; automatic quests, mastery and raids are not implemented.")
+    show("General");log("V2.4 ready. CombatController and First Sea leveling are connected; higher-sea events require an eligible account.")
 end
 local ok,err=xpcall(boot,function(message) return debug.traceback(tostring(message),2) end)
 if not ok then
