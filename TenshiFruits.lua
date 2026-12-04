@@ -1,7 +1,10 @@
+local function tenshiMain()
+if not game:IsLoaded() then game.Loaded:Wait() end
+if not game:GetService("Players").LocalPlayer then error("Run this script in a Roblox client context") end
 --[[
-    NYX.lua — Tenshi Fruits
+    TenshiFruits.fixed.lua — Tenshi Fruits UI/runtime repair
     Single-file bundle for loadstring executors.
-    Usage: loadstring(game:HttpGet("https://raw.githubusercontent.com/syss1211/Tenshi-script/main/NYX.lua"))()
+    Usage: loadstring(game:HttpGet("https://raw.githubusercontent.com/syss1211/Tenshi-script/main/TenshiFruits.lua"))()
 --]]
 
 -- ══════════════════════════════════════════════════════════════════
@@ -89,7 +92,13 @@ function Diagnostics:getEntries(level)
     return out
 end
 
-function Diagnostics:onLog(cb) table.insert(self._callbacks, cb) end
+function Diagnostics:onLog(cb)
+    table.insert(self._callbacks, cb)
+    return function()
+        local index = table.find(self._callbacks, cb)
+        if index then table.remove(self._callbacks, index) end
+    end
+end
 function Diagnostics:clear()   table.clear(self._entries)         end
 
 -- ══════════════════════════════════════════════════════════════════
@@ -116,8 +125,12 @@ end
 
 local function deepMerge(base, over)
     local r = deepCopy(base)
-    for k,v in over do
-        r[k] = (type(v)=="table" and type(r[k])=="table") and deepMerge(r[k],v) or v
+    if type(over) ~= "table" then return r end
+    if next(base) == nil then return deepCopy(over) end
+    for k, v in over do
+        if r[k] ~= nil and type(v) == type(r[k]) then
+            r[k] = type(v) == "table" and deepMerge(r[k], v) or v
+        end
     end
     return r
 end
@@ -139,14 +152,14 @@ function Settings:load()
         local ok, content = pcall(function()
             if isfile(SETTINGS_FILE) then return readfile(SETTINGS_FILE) end -- luacheck: ignore
         end)
-        if ok and content and #content > 0 then
+        if ok and type(content) == "string" and #content > 0 then
             local ok2, dec = pcall(game:GetService("HttpService").JSONDecode,
                 game:GetService("HttpService"), content)
-            if ok2 then raw = dec end
+            if ok2 and type(dec) == "table" then raw = dec end
         end
     end
     if not raw and _G.__TenshiFruits_settings then raw = _G.__TenshiFruits_settings end
-    if not raw then return end
+    if type(raw) ~= "table" then return end
 
     raw._version = SETTINGS_VERSION
     self._data = deepMerge(SETTINGS_DEFAULTS, raw)
@@ -190,7 +203,7 @@ function TaskScheduler:start(name, primary, fn)
     if primary then
         local toCancel = {}
         for n, h in self._tasks do
-            if h.isPrimary and (h.state=="Running" or h.state=="Paused") then
+            if h.isPrimary then
                 table.insert(toCancel, n)
             end
         end
@@ -211,8 +224,12 @@ function TaskScheduler:start(name, primary, fn)
     self._tasks[name] = handle
 
     task.spawn(function()
-        handle.state = "Running"
-        local ok, err = pcall(fn, token)
+        local ok, err = pcall(function()
+            token:checkPoint()
+            handle.state = "Running"
+            fn(token)
+            token:checkPoint()
+        end)
         if not ok then
             handle.state = (type(err)=="string" and err:find("cancelled")) and "Cancelled" or "Failed"
             if handle.state == "Failed" then
@@ -221,7 +238,7 @@ function TaskScheduler:start(name, primary, fn)
         else
             handle.state = "Completed"
         end
-        self._tasks[name] = nil
+        if self._tasks[name] == handle then self._tasks[name] = nil end
     end)
 
     return handle
@@ -229,7 +246,11 @@ end
 
 function TaskScheduler:_cancel(name)
     local h = self._tasks[name]
-    if h then h.token:cancel() self._tasks[name]=nil end
+    if h then
+        h.token:cancel()
+        h.state = "Cancelled"
+        if self._tasks[name] == h then self._tasks[name] = nil end
+    end
 end
 
 function TaskScheduler:stopAll()
@@ -265,12 +286,13 @@ function CharacterLifecycle.new(player, callbacks)
     local cbs = callbacks or {}
     local self = setmetatable({
         player=lp, character=nil, humanoid=nil, rootPart=nil,
-        isDead=false, _charConnections={}, _rootConn=nil, _callbacks=cbs,
+        isDead=false, _charConnections={}, _rootConn=nil, _callbacks=cbs, _generation=0, _destroyed=false,
     }, CharacterLifecycle)
 
     self._rootConn = lp.CharacterAdded:Connect(function(char)
-        self:_bindCharacter(char)
-        if self.isDead then
+        local wasDead = self.isDead
+        if not self:_bindCharacter(char) then return end
+        if wasDead then
             self.isDead = false
             if cbs.onRespawned then cbs.onRespawned(char) end
         else
@@ -283,16 +305,18 @@ function CharacterLifecycle.new(player, callbacks)
 end
 
 function CharacterLifecycle:_bindCharacter(char)
+    self._generation += 1
+    local generation = self._generation
     for _, c in self._charConnections do c:Disconnect() end
     table.clear(self._charConnections)
-    if not char then return end
-
     self.character = char
-    self.humanoid  = nil
-    self.rootPart  = nil
+    self.humanoid = nil
+    self.rootPart = nil
+    if self._destroyed or not char then return false end
 
     local humanoid = char:WaitForChild("Humanoid", 5)
-    if not humanoid then return end
+    if self._destroyed or self._generation ~= generation or self.character ~= char or not humanoid then return false end
+    self.isDead = humanoid.Health <= 0
     self.humanoid = humanoid
     self.rootPart = char:FindFirstChild("HumanoidRootPart")
 
@@ -304,6 +328,7 @@ function CharacterLifecycle:_bindCharacter(char)
     table.insert(self._charConnections, char.DescendantAdded:Connect(function(d)
         if d.Name=="HumanoidRootPart" and d:IsA("BasePart") then self.rootPart=d end
     end))
+    return true
 end
 
 function CharacterLifecycle:getPosition()
@@ -329,6 +354,11 @@ function CharacterLifecycle:waitForRespawn(timeout)
 end
 
 function CharacterLifecycle:destroy()
+    self._destroyed = true
+    self._generation += 1
+    self.character = nil
+    self.humanoid = nil
+    self.rootPart = nil
     if self._rootConn then self._rootConn:Disconnect() self._rootConn=nil end
     for _, c in self._charConnections do c:Disconnect() end
     table.clear(self._charConnections)
@@ -474,23 +504,16 @@ UI.__index = UI
 function UI.new(scheduler, diagnostics)
     local lp = Players.LocalPlayer
 
-    -- Executors often block parenting to PlayerGui; prefer gethui() or CoreGui.
-    local guiParent
-    if type(gethui) == "function" then -- luacheck: ignore
-        guiParent = gethui() -- luacheck: ignore
-    else
-        local ok, cg = pcall(function() return game:GetService("CoreGui") end)
-        guiParent = ok and cg or lp:WaitForChild("PlayerGui")
+    local connections = {}
+    local function connect(signal, callback)
+        local connection = signal:Connect(callback)
+        table.insert(connections, connection)
+        return connection
     end
-
-    local existing = guiParent:FindFirstChild("TenshiFruitsGui")
-    if existing then existing:Destroy() end
-
-    -- Also clean up PlayerGui copy in case it landed there before
-    local pgOld = lp:FindFirstChild("PlayerGui")
-    if pgOld then
-        local old2 = pgOld:FindFirstChild("TenshiFruitsGui")
-        if old2 then old2:Destroy() end
+    local oldPlayerGui = lp:FindFirstChild("PlayerGui")
+    if oldPlayerGui then
+        local old = oldPlayerGui:FindFirstChild("TenshiFruitsGui")
+        if old then old:Destroy() end
     end
 
     local gui = Instance.new("ScreenGui")
@@ -500,8 +523,9 @@ function UI.new(scheduler, diagnostics)
     gui.IgnoreGuiInset    = true
     gui.DisplayOrder      = 999
 
-    local W = isMobile and 320 or 420
-    local H = isMobile and 480 or 560
+    local viewport = workspace.CurrentCamera and workspace.CurrentCamera.ViewportSize or Vector2.new(800, 600)
+    local W = math.min(isMobile and 320 or 420, math.max(240, viewport.X - 24))
+    local H = math.min(isMobile and 480 or 560, math.max(320, viewport.Y - 24))
     local main = mkFrame(gui, THEME.bg,
         UDim2.new(0,W,0,H), UDim2.new(0.5,-W/2, 0.5,-H/2))
     mkCorner(main, 10)
@@ -523,7 +547,7 @@ function UI.new(scheduler, diagnostics)
     titleLbl.TextXAlignment=Enum.TextXAlignment.Left titleLbl.Parent=titleBar
 
     local verLbl = Instance.new("TextLabel")
-    verLbl.Text="v0.1" verLbl.TextSize=11 verLbl.TextColor3=THEME.textMuted
+    verLbl.Text="v0.2" verLbl.TextSize=11 verLbl.TextColor3=THEME.textMuted
     verLbl.Font=THEME.font verLbl.BackgroundTransparency=1
     verLbl.Size=UDim2.new(0,40,1,0) verLbl.Position=UDim2.new(1,-44,0,0)
     verLbl.TextXAlignment=Enum.TextXAlignment.Right verLbl.Parent=titleBar
@@ -541,7 +565,7 @@ function UI.new(scheduler, diagnostics)
             if inp.UserInputType==Enum.UserInputType.MouseButton1
             or inp.UserInputType==Enum.UserInputType.Touch then dragging=false end
         end)
-        UserInputService.InputChanged:Connect(function(inp)
+        connect(UserInputService.InputChanged, function(inp)
             if dragging and (inp.UserInputType==Enum.UserInputType.MouseMovement
             or inp.UserInputType==Enum.UserInputType.Touch) then
                 local d=inp.Position-dragStart
@@ -604,6 +628,7 @@ function UI.new(scheduler, diagnostics)
     local statusRow = mkFrame(dashPanel, THEME.bgRow, UDim2.new(1,0,0,56))
     statusRow.LayoutOrder=2 mkCorner(statusRow,6)
     local sPad=Instance.new("UIPadding") sPad.PaddingLeft=px(10) sPad.PaddingTop=px(8) sPad.Parent=statusRow
+    mkListLayout(statusRow, Enum.FillDirection.Vertical, 0)
     local sTask  = mkLabel(statusRow, "Task: —",     12, THEME.text)
     local sState = mkLabel(statusRow, "State: Idle", 12, THEME.textMuted)
     sTask.LayoutOrder=1 sState.LayoutOrder=2
@@ -617,7 +642,7 @@ function UI.new(scheduler, diagnostics)
     local btnPause   = mkButton(ctrlRow, "Pause",    THEME.bgRow)
     local btnStop    = mkButton(ctrlRow, "Stop",     THEME.danger)
     local btnStopAll = mkButton(ctrlRow, "Stop All", THEME.danger)
-    btnStopAll.Size = UDim2.new(0,68,0,28)
+    for _, button in {btnStart, btnPause, btnStop, btnStopAll} do button.Size=UDim2.new(0.25,-5,0,28) end
     btnStopAll.MouseButton1Click:Connect(function()
         if scheduler then scheduler:stopAll() end
     end)
@@ -645,6 +670,7 @@ function UI.new(scheduler, diagnostics)
     local lPad=Instance.new("UIPadding") lPad.PaddingLeft=px(6) lPad.Parent=scroll
 
     local lineN = 0
+    local logLabels = {}
     local function appendLog(e)
         lineN+=1
         local col = e.level=="error" and THEME.danger
@@ -657,17 +683,43 @@ function UI.new(scheduler, diagnostics)
         l.BackgroundTransparency=1 l.Size=UDim2.new(1,0,0,16)
         l.TextXAlignment=Enum.TextXAlignment.Left l.TextWrapped=true
         l.LayoutOrder=lineN l.Parent=scroll
+        table.insert(logLabels, l)
+        if #logLabels > 200 then table.remove(logLabels, 1):Destroy() end
     end
 
     if diagnostics then
-        diagnostics:onLog(appendLog)
+        local unsubscribe = diagnostics:onLog(appendLog)
+        table.insert(connections, { Disconnect = function() unsubscribe() end })
         for _, e in diagnostics:getEntries() do appendLog(e) end
     end
 
-    gui.Parent = guiParent
+    -- Test the actual parenting operation, not just GetService("CoreGui").
+    local candidates = {}
+    if type(gethui) == "function" then
+        local ok, parent = pcall(gethui)
+        if ok and typeof(parent) == "Instance" then table.insert(candidates, parent) end
+    end
+    local coreOk, core = pcall(function() return game:GetService("CoreGui") end)
+    if coreOk then table.insert(candidates, core) end
+    local playerGui = lp:FindFirstChild("PlayerGui") or lp:WaitForChild("PlayerGui", 5)
+    if playerGui then table.insert(candidates, playerGui) end
+    local mounted = false
+    for _, parent in candidates do
+        local ok = pcall(function()
+            local existing = parent:FindFirstChild(gui.Name)
+            if existing and existing ~= gui then existing:Destroy() end
+            gui.Parent = parent
+        end)
+        if ok and gui.Parent == parent then mounted = true; break end
+    end
+    if not mounted then
+        for _, connection in connections do connection:Disconnect() end
+        gui:Destroy()
+        error("Could not mount Tenshi Fruits UI in any available GUI container")
+    end
 
     return setmetatable({
-        _gui=gui, _sTask=sTask, _sState=sState,
+        _gui=gui, _sTask=sTask, _sState=sState, _connections=connections, _panels=panels,
         _btnStart=btnStart, _btnPause=btnPause, _btnStop=btnStop,
     }, UI)
 end
@@ -677,62 +729,27 @@ function UI:setStatus(name, state)
     if self._sState then self._sState.Text = "State: " .. (state or "Idle") end
 end
 
-function UI:onStart(fn) self._btnStart.MouseButton1Click:Connect(fn) end
-function UI:onPause(fn) self._btnPause.MouseButton1Click:Connect(fn) end
-function UI:onStop(fn)  self._btnStop.MouseButton1Click:Connect(fn)  end
-function UI:destroy()   if self._gui then self._gui:Destroy() end    end
+function UI:_connect(signal, fn)
+    table.insert(self._connections, signal:Connect(fn))
+end
+function UI:onStart(fn) self:_connect(self._btnStart.MouseButton1Click, fn) end
+function UI:onPause(fn) self:_connect(self._btnPause.MouseButton1Click, fn) end
+function UI:onStop(fn) self:_connect(self._btnStop.MouseButton1Click, fn) end
+function UI:showTab(name)
+    if self._panels[name] then self._panels[name].activate() end
+end
+function UI:destroy()
+    for _, connection in self._connections do connection:Disconnect() end
+    table.clear(self._connections)
+    if self._gui then self._gui:Destroy(); self._gui = nil end
+end
 
 -- ══════════════════════════════════════════════════════════════════
 --  BOOTSTRAP + MAIN
 -- ══════════════════════════════════════════════════════════════════
 
--- ══════════════════════════════════════════════════════════════════
---  BOOT SPLASH (visible diagnostics)
--- ══════════════════════════════════════════════════════════════════
-local function bootParent()
-    local lp = Players.LocalPlayer
-    if type(gethui) == "function" then
-        local ok, h = pcall(gethui) -- luacheck: ignore
-        if ok and h then return h end
-    end
-    local ok, cg = pcall(function() return game:GetService("CoreGui") end)
-    if ok and cg then return cg end
-    return lp:WaitForChild("PlayerGui")
-end
-
-local splash, splashLabel
-do
-    local ok = pcall(function()
-        local parent = bootParent()
-        local old = parent:FindFirstChild("TenshiFruitsBoot")
-        if old then old:Destroy() end
-        splash = Instance.new("ScreenGui")
-        splash.Name = "TenshiFruitsBoot"
-        splash.ResetOnSpawn = false
-        splash.DisplayOrder = 1000
-        local fr = Instance.new("Frame")
-        fr.Size = UDim2.new(0, 420, 0, 90)
-        fr.Position = UDim2.new(0.5, -210, 0, 20)
-        fr.BackgroundColor3 = Color3.fromRGB(22, 22, 26)
-        fr.BorderSizePixel = 0
-        fr.Parent = splash
-        splashLabel = Instance.new("TextLabel")
-        splashLabel.Size = UDim2.new(1, -16, 1, -8)
-        splashLabel.Position = UDim2.new(0, 8, 0, 4)
-        splashLabel.BackgroundTransparency = 1
-        splashLabel.TextColor3 = Color3.fromRGB(212, 175, 55)
-        splashLabel.TextWrapped = true
-        splashLabel.TextXAlignment = Enum.TextXAlignment.Left
-        splashLabel.TextYAlignment = Enum.TextYAlignment.Top
-        splashLabel.TextSize = 13
-        splashLabel.Text = "Tenshi Fruits: loading..."
-        splashLabel.Parent = fr
-        splash.Parent = parent
-    end)
-    if not ok then warn("[TenshiFruits] splash failed") end
-end
-
-local function main()-- Idempotency teardown
+-- Idempotency teardown
+if _G.__TenshiFruits_ui__ then pcall(function() _G.__TenshiFruits_ui__:destroy() end); _G.__TenshiFruits_ui__ = nil end
 if _G["__TenshiFruits_loaded__"] then
     local lp = Players.LocalPlayer
     local pg = lp:WaitForChild("PlayerGui")
@@ -756,24 +773,18 @@ end
 _G["__TenshiFruits_loaded__"] = true
 
 -- Executor capability detection
-local function probe(name)
-    local ok, env = pcall(function() return getfenv() end)
-    if ok and type(env) == "table" and env[name] ~= nil then return true end
-    local ok2, genv = pcall(function() return getgenv() end) -- luacheck: ignore
-    if ok2 and type(genv) == "table" and genv[name] ~= nil then return true end
-    return false
-end
+local function probe(name) return type(getfenv()[name]) == "function" end
 local caps = {
     readfile  = probe("readfile") and probe("writefile") and probe("isfile"),
-    drawing   = probe("Drawing"),
+    drawing   = type(getfenv().Drawing) == "table",
     hookfunction = probe("hookfunction") or probe("replaceclosure"),
     gethui    = probe("gethui"),
     isClient  = game:GetService("RunService"):IsClient(),
 }
 if probe("identifyexecutor") then
     local ok,n,v = pcall(identifyexecutor) -- luacheck: ignore
-    caps.executorName    = ok and n or "unknown"
-    caps.executorVersion = ok and v or "unknown"
+    caps.executorName    = ok and tostring(n or "unknown") or "unknown"
+    caps.executorVersion = ok and tostring(v or "unknown") or "unknown"
 else
     caps.executorName="unknown" caps.executorVersion="unknown"
 end
@@ -843,9 +854,29 @@ local uiOk, uiErr = pcall(function()
 end)
 if not uiOk then
     warn("[TenshiFruits] UI failed: " .. tostring(uiErr))
+    lifecycle:destroy()
+    scheduler:stopAll()
     _G["__TenshiFruits_loaded__"] = nil
     return
 end
+_G.__TenshiFruits_ui__ = ui
+ui:onStart(function()
+    diag:warn("Farming", "Unavailable: quest, movement and combat tasks are not implemented. This build repairs the UI/runtime only.")
+    ui:showTab("Logs")
+end)
+ui:onPause(function()
+    local paused = false
+    for _, h in scheduler:snapshot() do
+        local handle = scheduler:getHandle(h.name)
+        if handle and h.primary then
+            if h.state == "Paused" then handle:resume() else handle:pause() end
+            paused = true
+        end
+    end
+    if not paused then diag:info("Controls", "No active task to pause."); ui:showTab("Logs") end
+end)
+ui:onStop(function() scheduler:stopAll(); diag:info("Controls", "Tasks stopped.") end)
+diag:warn("Features", "UI/runtime repair build. Farming, Mastery and Fruit tools are not implemented.")
 diag:info("Loader", "UI ready")
 
 -- Dashboard poll
@@ -862,18 +893,15 @@ task.spawn(function()
     end
 end)
 
-diag:info("Loader", "Phase 2 ready. Supply runtime dump to unlock features.")
+diag:info("Loader", "UI/runtime ready. Gameplay features still require implementation and verified game data.")
 
 end
-
-local ok, err = xpcall(main, function(e) return tostring(e) .. "\n" .. debug.traceback() end)
+local ok, err = xpcall(tenshiMain, function(message) return debug.traceback(tostring(message), 2) end)
 if not ok then
-    warn("[TenshiFruits] FATAL: " .. tostring(err))
-    _G["__TenshiFruits_loaded__"] = nil
-    if splashLabel then
-        splashLabel.TextColor3 = Color3.fromRGB(255, 90, 90)
-        splashLabel.Text = "Tenshi Fruits ERROR:\n" .. tostring(err):sub(1, 400)
-    end
-else
-    if splash then splash:Destroy() end
+    _G.__TenshiFruits_loaded__ = nil
+    if _G.__TenshiFruits_pollToken__ then pcall(function() _G.__TenshiFruits_pollToken__:cancel() end) end
+    if _G.__TenshiFruits_scheduler__ then pcall(function() _G.__TenshiFruits_scheduler__:stopAll() end) end
+    if _G.__TenshiFruits_lifecycle__ then pcall(function() _G.__TenshiFruits_lifecycle__:destroy() end) end
+    if _G.__TenshiFruits_ui__ then pcall(function() _G.__TenshiFruits_ui__:destroy() end) end
+    warn("[TenshiFruits] Startup failed:\n" .. tostring(err))
 end
