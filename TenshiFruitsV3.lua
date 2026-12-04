@@ -1,8 +1,8 @@
 -- Tenshi Fruits V3 (versioned: see VERSION below): standalone client tools and runtime diagnostics.
 -- Gameplay automation is intentionally not claimed without verified integration.
 local function boot()
-    local VERSION="5.10"
-    local CHANGES="5.10  confirm dialog times out, plan adopts running task\n5.9  boss/mastery pause leveling then resume, skills only on ground\n5.8  no walking back to quest NPC mid-quest\n5.7  auto skills + weapon rotation\n5.6  chest watch (grabs chests during leveling)\n5.5  walks to enemy spawns when none is loaded\n5.4  best weapon switching, chest type filter\n5.3  fix: leveling stopped itself (invalid weapon crashed CombatController)\n5.2  confirmation dialog on conflicts\n5.1  plan enforces one task at a time (fixes standing still)\n5.0  Plan tab: progress + ordered master plan\n4.4  fruit priority over leveling, run order\n4.3  auto hit, fullbright/fog/FOV held on, icon drag fix\n4.2  auto save/load of preferences\n4.1  server hop + fruit hunt\n4.0  safe island travel (fly over, land on real ground)\n3.9  x hides to icon, unload in Settings, tab fixes\n3.8  floating launcher icon, mobile layout, anti-AFK\n3.7  travel speed control, fruit rarity\n3.6  fruit skill unlock levels\n3.5  saved mastery/boss targets\n3.4  auto collect fruit, tidier UI\n3.3  boss farming\n3.2  mastery\n3.1  fruits page"
+    local VERSION="5.13"
+    local CHANGES="5.13  heal hovering above enemies\n5.12  respawn resets combat state, safer retreat spot\n5.11  heal nearby instead of walking back to the quest\n5.10  confirm dialog times out, plan adopts running task\n5.9  boss/mastery pause leveling then resume, skills only on ground\n5.8  no walking back to quest NPC mid-quest\n5.7  auto skills + weapon rotation\n5.6  chest watch (grabs chests during leveling)\n5.5  walks to enemy spawns when none is loaded\n5.4  best weapon switching, chest type filter\n5.3  fix: leveling stopped itself (invalid weapon crashed CombatController)\n5.2  confirmation dialog on conflicts\n5.1  plan enforces one task at a time (fixes standing still)\n5.0  Plan tab: progress + ordered master plan\n4.4  fruit priority over leveling, run order\n4.3  auto hit, fullbright/fog/FOV held on, icon drag fix\n4.2  auto save/load of preferences\n4.1  server hop + fruit hunt\n4.0  safe island travel (fly over, land on real ground)\n3.9  x hides to icon, unload in Settings, tab fixes\n3.8  floating launcher icon, mobile layout, anti-AFK\n3.7  travel speed control, fruit rarity\n3.6  fruit skill unlock levels\n3.5  saved mastery/boss targets\n3.4  auto collect fruit, tidier UI\n3.3  boss farming\n3.2  mastery\n3.1  fruits page"
     if not game:IsLoaded() then game.Loaded:Wait() end
     local Players=game:GetService("Players")
     local RunService=game:GetService("RunService")
@@ -119,6 +119,14 @@ local function boot()
         return data and data.Rarity
     end
     local function character() local ch=lp.Character;local h=ch and ch:FindFirstChildOfClass("Humanoid");return ch,h end
+    -- On respawn, forget the old fight/recovery state so leveling picks up again from the new character.
+    connect(lp.CharacterAdded,function()
+        state.recovering=false;state.retreatCFrame=nil;state.assistTarget=nil;state.inAttackRange=false;state.noEnemySince=nil;state.spawnVisited=nil
+        state.noDamageSeconds=0;state.observedHealth=nil;state.recoveryCFrame=nil;state.movementPurpose=nil
+        if state.tween then pcall(function() state.tween:Cancel() end);state.tween=nil end
+        if state.flags.AutoQuest then state.questTravelling=true;state.activeQuestPlan=nil;state.pendingQuestPlan=nil;state.questAttempts=0 end
+        log("Respawned: combat state reset")
+    end)
     local function tools()
         local result={};for _,container in {lp:FindFirstChild("Backpack"),lp.Character} do
             if container then for _,v in container:GetChildren() do if v:IsA("Tool") then table.insert(result,v) end end end
@@ -238,7 +246,11 @@ local function boot()
     state.session={damageObserved=0,defeatsObserved=0,chestsRemoved=0}
     state.targetName="Bandit"
     state.assistStatus="Stopped"
+    function state.unanchor()
+        if state.anchoredByUs then local r=root();if r then r.Anchored=false end;state.anchoredByUs=false end
+    end
     local function disableAssist(reason)
+        state.unanchor()
         state.questGeneration=(state.questGeneration or 0)+1;state.questRequestPending=false;state.flags.EnemyAssist=false;state.flags.AutoQuest=false;if toggles.AutoQuest then toggles.AutoQuest() end;stopMovement();state.assistStatus=reason
         if toggles.EnemyAssist then toggles.EnemyAssist() end
         if reason then log(reason) end
@@ -251,12 +263,19 @@ local function boot()
         local ch,h=character();local rp=root()
         if not ch or not h or h.Health<=0 or not rp then stopMovement();state.assistTarget=nil;state.inAttackRange=false;state.assistStatus="Waiting for respawn";return end
         local ratio=h.MaxHealth>0 and h.Health/h.MaxHealth or 1
-        if ratio<.4 and not state.recovering then state.recovering=true;state.recoveryStartedAt=os.clock() end
+        if ratio<.4 and not state.recovering then
+            state.recovering=true;state.recoveryStartedAt=os.clock();state.retreatCFrame=nil
+            -- Heal close by: step ~70 studs away from the nearest enemy (onto real ground) instead of walking back to the quest/start point.
+            local folder=workspace:FindFirstChild("Enemies");local nearRoot,nd
+            if folder then for _,m in folder:GetChildren() do local r=m:FindFirstChild("HumanoidRootPart");if r then local d=(r.Position-rp.Position).Magnitude;if not nd or d<nd then nearRoot,nd=r,d end end end end
+            -- Melee enemies chase on the ground, so heal hovering 55 studs up (frozen in place), then drop back to the fight.
+            state.retreatCFrame=CFrame.new(rp.Position+Vector3.new(0,55,0))
+        end
         if state.recovering then
             state.assistTarget=nil;state.inAttackRange=false
-            if ratio>=.85 then stopMovement();state.recovering=false;state.assistStatus="Recovered; resuming"
+            if ratio>=.85 then state.unanchor();stopMovement();state.recovering=false;state.retreatCFrame=nil;state.assistStatus="Recovered; resuming"
             else
-                local anchor=state.recoveryCFrame
+                local anchor=state.retreatCFrame or CFrame.new(rp.Position)
                 if not anchor then disableAssist("Recovery position unavailable; stop and move to safety manually");return end
                 if os.clock()-(state.recoveryStartedAt or os.clock())>20 and (rp.Position-anchor.Position).Magnitude>8 then disableAssist("Retreat not progressing; move to safety manually");return end
                 if anchor and (rp.Position-anchor.Position).Magnitude>8 then
@@ -265,8 +284,12 @@ local function boot()
                         state.tween=TweenService:Create(rp,TweenInfo.new(math.clamp((rp.Position-anchor.Position).Magnitude/(100*state.speedMul),.2,12),Enum.EasingStyle.Linear),{CFrame=anchor})
                         state.tween:Play()
                     end
-                    state.assistStatus="Retreating to start; HP "..math.floor(ratio*100).."%"
-                else stopMovement();state.assistStatus="Recovering to 85%; HP "..math.floor(ratio*100).."%" end
+                    state.assistStatus="Stepping back to heal; HP "..math.floor(ratio*100).."%"
+                else
+                    stopMovement()
+                    if state.retreatCFrame and not rp.Anchored then rp.Anchored=true;state.anchoredByUs=true end
+                    state.assistStatus="Healing out of reach; HP "..math.floor(ratio*100).."%"
+                end
                 return
             end
         end
@@ -1671,6 +1694,7 @@ local function boot()
     connect(RunService.Heartbeat,function(dt)
         if state.dead then return end
         elapsed+=dt;if elapsed<.2 then return end;state.controllerDelta=elapsed;elapsed=0
+        if state.anchoredByUs and not state.recovering then state.unanchor() end
         local success,err=pcall(function()
             local cam=workspace.CurrentCamera
             if cam then
@@ -1760,6 +1784,7 @@ local function boot()
     table.insert(state.connections,{Disconnect=function() if afkConn then afkConn:Disconnect() end end})
     function state.destroy()
         if state.dead then return end;state.dead=true
+        pcall(state.unanchor)
         for _,c in state.connections do c:Disconnect() end;table.clear(state.connections)
         if state.flags.FruitHunt and state.huntClear then state.huntClear() end
         stopAll();gui:Destroy()
