@@ -561,7 +561,7 @@ function UI.new(scheduler, diagnostics)
         mkListLayout(panel, Enum.FillDirection.Vertical, 6)
         panels[name]={btn=btn, panel=panel}
 
-        btn.MouseButton1Click:Connect(function()
+        local function activate()
             if activeTab then
                 panels[activeTab].panel.Visible=false
                 panels[activeTab].btn.TextColor3=THEME.textMuted
@@ -569,7 +569,9 @@ function UI.new(scheduler, diagnostics)
             end
             activeTab=name panel.Visible=true
             btn.TextColor3=THEME.text btn.Font=THEME.fontBold
-        end)
+        end
+        btn.MouseButton1Click:Connect(activate)
+        panels[name].activate = activate
         return panel
     end
 
@@ -579,8 +581,8 @@ function UI.new(scheduler, diagnostics)
     local fruitPanel = makeTab("Fruits",    4)
     local diagPanel  = makeTab("Logs",      5)
 
-    -- Activate dashboard
-    panels["Dashboard"].btn.MouseButton1Click:Fire()
+    -- Activate dashboard directly (no :Fire() — not a standard Roblox API)
+    panels["Dashboard"].activate()
 
     -- Dashboard
     mkLabel(dashPanel, "STATUS", 11, THEME.textMuted, THEME.fontBold, 1)
