@@ -1,8 +1,8 @@
 -- Tenshi Fruits V3 (versioned: see VERSION below): standalone client tools and runtime diagnostics.
 -- Gameplay automation is intentionally not claimed without verified integration.
 local function boot()
-    local VERSION="4.0"
-    local CHANGES="4.0  safe island travel (fly over, land on real ground)\n3.9  x hides to icon, unload in Settings, tab fixes\n3.8  floating launcher icon, mobile layout, anti-AFK\n3.7  travel speed control, fruit rarity\n3.6  fruit skill unlock levels\n3.5  saved mastery/boss targets\n3.4  auto collect fruit, tidier UI\n3.3  boss farming\n3.2  mastery\n3.1  fruits page"
+    local VERSION="4.1"
+    local CHANGES="4.1  server hop + fruit hunt\n4.0  safe island travel (fly over, land on real ground)\n3.9  x hides to icon, unload in Settings, tab fixes\n3.8  floating launcher icon, mobile layout, anti-AFK\n3.7  travel speed control, fruit rarity\n3.6  fruit skill unlock levels\n3.5  saved mastery/boss targets\n3.4  auto collect fruit, tidier UI\n3.3  boss farming\n3.2  mastery\n3.1  fruits page"
     if not game:IsLoaded() then game.Loaded:Wait() end
     local Players=game:GetService("Players")
     local RunService=game:GetService("RunService")
@@ -941,6 +941,70 @@ local function boot()
         if inventoryText then inventoryText.Text=#owned==0 and "No fruit in inventory" or ("Inventory: "..table.concat(owned,", ")) end
     end
     state.refreshFruits=refreshFruits
+    -- Server hop / fruit hunt: public server list from the Roblox games API, teleport via TeleportService, resume via queue_on_teleport + a small state file.
+    local hopCard=card(fruitsPage[3],"Server hop")
+    local hopInfo=label(hopCard,"Hunt: off",44,C.muted,11)
+    local huntPath="TenshiFruits-hunt.json"
+    local function huntRead()
+        if type(isfile)=="function" and type(readfile)=="function" and isfile(huntPath) then
+            local ok,d=pcall(function() return Http:JSONDecode(readfile(huntPath)) end);if ok and type(d)=="table" then return d end
+        end
+    end
+    local function huntWrite(d) if type(writefile)=="function" then pcall(writefile,huntPath,Http:JSONEncode(d)) end end
+    local function huntClear() huntWrite({t=0,hunting=false}) end
+    state.huntClear=huntClear
+    local function pickServer(visited)
+        local body=game:HttpGet("https://games.roblox.com/v1/games/"..game.PlaceId.."/servers/Public?sortOrder=Asc&limit=100")
+        local seen={};for _,id in visited do seen[id]=true end
+        local choices={}
+        for _,s in Http:JSONDecode(body).data do
+            if s.id~=game.JobId and not seen[s.id] and s.playing>=1 and s.playing<s.maxPlayers-1 then table.insert(choices,s.id) end
+        end
+        return #choices>0 and choices[math.random(#choices)] or nil
+    end
+    local function hop()
+        local saved=huntRead() or {};local visited=saved.visited or {}
+        local id=pickServer(visited);assert(id,"No fresh public server found")
+        table.insert(visited,game.JobId);while #visited>60 do table.remove(visited,1) end
+        huntWrite({t=os.time(),hunting=state.flags.FruitHunt==true,visited=visited})
+        if type(queue_on_teleport)=="function" then queue_on_teleport('loadstring(game:HttpGet("https://raw.githubusercontent.com/syss1211/Tenshi-script/main/TenshiFruitsV3.lua"))()') end
+        game:GetService("TeleportService"):TeleportToPlaceInstance(game.PlaceId,id,lp)
+    end
+    state.hop=hop
+    local huntRun=0
+    local function huntStep(initialWait)
+        huntRun+=1;local mine=huntRun
+        task.spawn(function()
+            task.wait(initialWait)
+            local fails=0
+            while state.flags.FruitHunt and not state.dead and huntRun==mine do
+                local list=worldFruits()
+                if #list>0 then
+                    local names={};for _,e in list do table.insert(names,e.name) end
+                    state.flags.FruitHunt=false;if toggles.FruitHunt then toggles.FruitHunt() end
+                    huntClear();hopInfo.Text="Found: "..table.concat(names,", ")
+                    notify("Tenshi Fruits","Fruit found: "..table.concat(names,", "));log("Hunt stopped: found "..table.concat(names,", "));return
+                end
+                hopInfo.Text="No fruit here. Hopping to another server...";task.wait(2)
+                if not (state.flags.FruitHunt and huntRun==mine) then return end
+                local ok,err=pcall(hop)
+                if not ok then fails+=1;log("Hop failed: "..tostring(err));hopInfo.Text="Hop failed ("..fails.."/3)";if fails>=3 then state.flags.FruitHunt=false;if toggles.FruitHunt then toggles.FruitHunt() end;huntClear();return end end
+                task.wait(25)
+            end
+        end)
+    end
+    toggle(hopCard,"Fruit hunt (auto hop)","FruitHunt",function(on)
+        if on then hopInfo.Text="Hunting: hops until a fruit is on the map";huntStep(1) else huntRun+=1;huntClear();hopInfo.Text="Hunt: off" end
+    end)
+    button(hopCard,"Hop to a new server",function() hopInfo.Text="Hopping...";hop() end)
+    label(hopCard,"Hunt resumes after each hop and stops on the first fruit. Needs queue_on_teleport; Stop = switch it off.",60,C.muted,11)
+    function state.huntResume()
+        local d=huntRead()
+        if d and d.hunting and os.time()-(d.t or 0)<180 then
+            state.flags.FruitHunt=true;if toggles.FruitHunt then toggles.FruitHunt() end
+            hopInfo.Text="Hunt resumed after hop";huntStep(9)
+        end
+    end
     button(fruitMove,"Move to nearest fruit",function()
         local rp=root();local list=worldFruits();local e=list[1]
         if not rp then log("Character unavailable");return end
@@ -1251,6 +1315,7 @@ local function boot()
     function state.destroy()
         if state.dead then return end;state.dead=true
         for _,c in state.connections do c:Disconnect() end;table.clear(state.connections)
+        if state.flags.FruitHunt and state.huntClear then state.huntClear() end
         stopAll();gui:Destroy()
         if env.__TenshiFruitsV2==state then env.__TenshiFruitsV2=nil end
     end
@@ -1297,7 +1362,7 @@ local function boot()
         requestSea=requestSea,
         report=snapshot,
     }
-    show("General");log("Tenshi V"..VERSION.." ready. CombatController and First Sea leveling are connected; higher-sea events require an eligible account.")
+    show("General");if state.huntResume then pcall(state.huntResume) end;log("Tenshi V"..VERSION.." ready. CombatController and First Sea leveling are connected; higher-sea events require an eligible account.")
 end
 local ok,err=xpcall(boot,function(message) return debug.traceback(tostring(message),2) end)
 if not ok then
