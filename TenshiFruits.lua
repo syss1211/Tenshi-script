@@ -402,7 +402,7 @@ local THEME = {
     danger      = Color3.fromRGB(220, 70,  70),
     success     = Color3.fromRGB(70,  200, 120),
     warn        = Color3.fromRGB(220, 180, 50),
-    font        = Enum.Font.GothamMedium,
+    font        = Enum.Font.Gotham,
     fontBold    = Enum.Font.GothamBold,
     fontSize    = 13,
 }
@@ -472,11 +472,26 @@ local UI = {}
 UI.__index = UI
 
 function UI.new(scheduler, diagnostics)
-    local lp        = Players.LocalPlayer
-    local playerGui = lp:WaitForChild("PlayerGui")
+    local lp = Players.LocalPlayer
 
-    local existing = playerGui:FindFirstChild("TenshiFruitsGui")
+    -- Executors often block parenting to PlayerGui; prefer gethui() or CoreGui.
+    local guiParent
+    if type(gethui) == "function" then -- luacheck: ignore
+        guiParent = gethui() -- luacheck: ignore
+    else
+        local ok, cg = pcall(function() return game:GetService("CoreGui") end)
+        guiParent = ok and cg or lp:WaitForChild("PlayerGui")
+    end
+
+    local existing = guiParent:FindFirstChild("TenshiFruitsGui")
     if existing then existing:Destroy() end
+
+    -- Also clean up PlayerGui copy in case it landed there before
+    local pgOld = lp:FindFirstChild("PlayerGui")
+    if pgOld then
+        local old2 = pgOld:FindFirstChild("TenshiFruitsGui")
+        if old2 then old2:Destroy() end
+    end
 
     local gui = Instance.new("ScreenGui")
     gui.Name              = "TenshiFruitsGui"
@@ -649,7 +664,7 @@ function UI.new(scheduler, diagnostics)
         for _, e in diagnostics:getEntries() do appendLog(e) end
     end
 
-    gui.Parent = playerGui
+    gui.Parent = guiParent
 
     return setmetatable({
         _gui=gui, _sTask=sTask, _sState=sState,
@@ -770,7 +785,15 @@ else
 end
 
 -- UI
-local ui = UI.new(scheduler, diag)
+local ui
+local uiOk, uiErr = pcall(function()
+    ui = UI.new(scheduler, diag)
+end)
+if not uiOk then
+    warn("[TenshiFruits] UI failed: " .. tostring(uiErr))
+    _G["__TenshiFruits_loaded__"] = nil
+    return
+end
 diag:info("Loader", "UI ready")
 
 -- Dashboard poll
