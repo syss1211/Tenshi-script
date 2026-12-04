@@ -12,7 +12,7 @@ local function boot()
     assert(lp,"Run in a Roblox client")
     local env=getgenv and getgenv() or _G
     if env.__TenshiFruitsV2 then pcall(env.__TenshiFruitsV2.destroy) end
-    local state: {[string]: any}={dead=false,connections={},esp={},visual={},tween=nil,logs={},flags={Players=false,Enemies=false,Fruits=false,FruitNotify=true,MasteryGoal=false,NPCs=false,Chests=false,Boats=false,SeaBeasts=false,AutoChest=false,AutoQuest=false,AutoAura=false,AutoKen=false,AutoRace=false,AutoTransform=false,AutoStats=false,Fullbright=false,NoFog=false,FOV=false,AutoEquip=false,EnemyAssist=false},fov=80,toolIndex=1}
+    local state: {[string]: any}={dead=false,connections={},esp={},visual={},tween=nil,logs={},flags={Players=false,Enemies=false,Fruits=false,FruitNotify=true,MasteryGoal=false,AutoFruit=false,NPCs=false,Chests=false,Boats=false,SeaBeasts=false,AutoChest=false,AutoQuest=false,AutoAura=false,AutoKen=false,AutoRace=false,AutoTransform=false,AutoStats=false,Fullbright=false,NoFog=false,FOV=false,AutoEquip=false,EnemyAssist=false},fov=80,toolIndex=1}
     env.__TenshiFruitsV2=state
     local function connect(signal,fn)
         local c=signal:Connect(fn);table.insert(state.connections,c);return c
@@ -50,27 +50,31 @@ local function boot()
     local scale=instance("UIScale",{Scale=1},main)
     local bar=instance("Frame",{Size=UDim2.new(1,0,0,48),BackgroundColor3=C.panel,BorderSizePixel=0},main);corner(bar,10)
     local function label(parent,text,height,color,size)
-        return instance("TextLabel",{BackgroundTransparency=1,Text=text,TextColor3=color or C.text,Font=Enum.Font.Code,TextSize=size or 12,TextXAlignment=Enum.TextXAlignment.Left,TextYAlignment=Enum.TextYAlignment.Center,TextWrapped=true,Size=UDim2.new(1,0,0,height or 28)},parent)
+        return instance("TextLabel",{BackgroundTransparency=1,Text=text,TextColor3=color or C.text,Font=Enum.Font.Code,TextSize=size or 12,TextXAlignment=Enum.TextXAlignment.Left,TextYAlignment=Enum.TextYAlignment.Center,TextWrapped=true,AutomaticSize=Enum.AutomaticSize.Y,Size=UDim2.new(1,0,0,math.min(height or 28,28))},parent)
     end
     local title=label(bar,"TENSHI FRUITS\nClient tools · v3.0",40,C.text,12);title.Position=UDim2.fromOffset(12,4);title.Size=UDim2.fromOffset(160,40)
     local tabs=instance("Frame",{BackgroundTransparency=1,Position=UDim2.fromOffset(178,9),Size=UDim2.new(1,-224,0,30)},bar)
     instance("UIListLayout",{FillDirection=Enum.FillDirection.Horizontal,Padding=UDim.new(0,5)},tabs)
     local function button(parent,text,callback)
         local b=instance("TextButton",{Text=text,TextColor3=C.text,Font=Enum.Font.Code,TextSize=12,BackgroundColor3=C.row,BorderSizePixel=0,AutoButtonColor=true,Size=UDim2.new(1,0,0,31)},parent)
-        corner(b,5);border(b);connect(b.Activated,function() local success,err=pcall(callback);if not success then log(err) end end);return b
+        corner(b,5);border(b)
+        local base=C.row
+        connect(b.MouseEnter,function() if b.BackgroundColor3==base then TweenService:Create(b,TweenInfo.new(.15),{BackgroundColor3=Color3.fromRGB(42,40,52)}):Play() end end)
+        connect(b.MouseLeave,function() if b.BackgroundColor3~=Color3.fromRGB(225,225,230) then TweenService:Create(b,TweenInfo.new(.15),{BackgroundColor3=base}):Play() end end)
+        connect(b.Activated,function() local success,err=pcall(callback);if not success then log(err) end end);return b
     end
     local status=label(main,"Ready · gameplay integration not verified",24,C.muted,11);status.Position=UDim2.new(0,14,1,-29);status.Size=UDim2.new(1,-28,0,24)
     local body=instance("Frame",{BackgroundTransparency=1,Position=UDim2.fromOffset(12,59),Size=UDim2.new(1,-24,1,-96)},main)
     local pages={};local pageButtons={};local active
     local function show(name)
-        for n,p in pages do p.Visible=n==name;pageButtons[n].BackgroundColor3=n==name and Color3.fromRGB(225,225,230) or C.row;pageButtons[n].TextColor3=n==name and C.bg or C.text end
+        for n,p in pages do p.Visible=n==name;TweenService:Create(pageButtons[n],TweenInfo.new(.18,Enum.EasingStyle.Quad),{BackgroundColor3=n==name and Color3.fromRGB(225,225,230) or C.row,TextColor3=n==name and C.bg or C.text}):Play();if n==name then p.CanvasPosition=Vector2.zero end end
         active=name
     end
     local function page(name)
         local p=instance("ScrollingFrame",{BackgroundTransparency=1,BorderSizePixel=0,Size=UDim2.fromScale(1,1),CanvasSize=UDim2.new(),AutomaticCanvasSize=Enum.AutomaticSize.Y,ScrollBarThickness=4,ScrollBarImageColor3=C.muted,Visible=false},body)
         instance("UIListLayout",{FillDirection=Enum.FillDirection.Horizontal,Padding=UDim.new(0,10),SortOrder=Enum.SortOrder.LayoutOrder},p)
         pages[name]=p
-        local b=button(tabs,name,function() show(name) end);b.Size=UDim2.fromOffset(name=="Miscellaneous" and 128 or 90,30);pageButtons[name]=b
+        local b=button(tabs,name,function() show(name) end);b.Size=UDim2.fromOffset(80,30);pageButtons[name]=b
         local cols={}
         for i=1,3 do
             local col=instance("Frame",{Size=UDim2.new(1/3,-9,0,0),AutomaticSize=Enum.AutomaticSize.Y,BackgroundTransparency=1,LayoutOrder=i},p)
@@ -528,14 +532,14 @@ local function boot()
     end)
     local assistInfo=label(assist,"Stopped",75,C.muted,11)
     label(assist,"Select a melee/sword tool. Locks one target and faces it. Retreats to starting position below 40% HP; resumes at 85%. Start from a clear, safe area.",106,C.muted,11)
-    local features=card(automatic[1],"Advanced progression")
+    local features=card(automatic[2],"Advanced progression")
     toggle(features,"Auto Aura","AutoAura",function(on)setAbility("AutoAura",on)end)
     toggle(features,"Auto Ken","AutoKen",function(on)setAbility("AutoKen",on)end)
     toggle(features,"Auto activate race","AutoRace",function(on)setAbility("AutoRace",on)end)
     toggle(features,"Auto transform race","AutoTransform",function(on)setAbility("AutoTransform",on)end)
     local abilityInfo=label(features,"Checking learned abilities",92,C.muted,11)
     label(features,"Uses learned abilities only. No unlocking, purchasing or cooldown bypass. Race activation runs during combat.",100,C.muted,11)
-    local statCard=card(automatic[1],"Stat allocation")
+    local statCard=card(automatic[3],"Stat allocation")
     local statLabel=label(statCard,"Selected: Melee",32,C.muted)
     button(statCard,"Select next stat",function()
         assert(not state.flags.AutoStats,"Stop Auto stats before changing selection")
@@ -544,7 +548,7 @@ local function boot()
     end)
     toggle(statCard,"Auto stats","AutoStats",function(on)if on then log("Auto stats enabled: unspent points will be invested in "..state.statKey) end end)
     label(statCard,"Uses unspent stat points, one at a time. Off by default. These are normal permanent character stat investments.",108,C.muted,11)
-    local worlds=card(automatic[1],"Worlds & races")
+    local worlds=card(automatic[3],"Worlds & races")
     label(worlds,"Auto Second / Third Sea, Race V2 / V3 / V4 and Gear: not connected. These require quest progress and tested game-specific actions.",120,C.muted,11)
     local bosses=card(automatic[3],"Bosses & events")
     label(bosses,"Cake Prince, Dragon Hunter, Factory, pirate raids, Rip Indra and Leviathan: not connected. Loaded enemies can be selected in Enemy assist.",130,C.muted,11)
@@ -621,7 +625,7 @@ local function boot()
         return true
     end
     button(controls,"Return to recovery",returnToRecovery)
-    local miscellaneous=page("Miscellaneous")
+    local miscellaneous=page("Misc")
     local esp=card(miscellaneous[1],"ESP")
     toggle(esp,"Players","Players");toggle(esp,"Loaded enemies","Enemies");toggle(esp,"Loaded NPCs","NPCs");toggle(esp,"Loaded chests","Chests");toggle(esp,"Loaded boats","Boats");toggle(esp,"Loaded sea beasts","SeaBeasts");toggle(esp,"Fruit-named tools","Fruits")
     label(esp,"Only replicated objects can be shown. Fruit labels are name-based candidates, not verified fruit spawns.",82,C.muted,11)
@@ -714,7 +718,7 @@ local function boot()
     toggle(fruitAlerts,"Fruit ESP","Fruits")
     label(fruitAlerts,"Detection: Workspace Tool + Handle + Fruit model. Event-driven (ChildAdded/ChildRemoved), no scanning loop.",70,C.muted,11)
     local fruitMove=card(fruitsPage[3],"Movement")
-    label(fruitMove,"Moves next to the nearest fruit. Picking it up is left to you. Nothing is bought, eaten, stored or dropped.",70,C.muted,11)
+    label(fruitMove,"Moves next to the nearest fruit. Auto collect is off by default and waits while another task controls movement. Nothing is bought, eaten, stored or dropped.",70,C.muted,11)
     local inventoryText
     local function notify(title,text)
         pcall(function() game:GetService("StarterGui"):SetCore("SendNotification",{Title=title,Text=text,Duration=6}) end)
@@ -749,6 +753,57 @@ local function boot()
         state.tween:Play();log("Moving to "..e.name.." ("..e.dist.." studs)")
     end)
     button(fruitMove,"Refresh list",refreshFruits)
+    -- Auto collect: one fruit at a time, only when no other task controls movement. Off by default.
+    local collectInfo=label(fruitMove,"Auto collect: off",44,C.muted,11)
+    state.fruitSkip={}
+    local function busyReason()
+        if state.flags.EnemyAssist then return "Enemy assist is running" end
+        if state.flags.AutoChest then return "Chest route is running" end
+        if state.flags.AutoQuest then return "Auto level quests is running" end
+        if state.flags.MasteryGoal then return "Mastery objective is running" end
+    end
+    local function ownedFruitCount() local n=0;for _,t in tools() do if t:FindFirstChild("EatRemote") then n+=1 end end;return n end
+    local function collectOne(e)
+        local tool=e.tool;local rp=root();if not rp then return false,"Character unavailable" end
+        stopMovement();state.movementPurpose="fruitCollect"
+        local deadline=os.clock()+math.clamp(e.dist/150,1,30)+10
+        state.tween=TweenService:Create(rp,TweenInfo.new(math.clamp(e.dist/150,.2,30),Enum.EasingStyle.Linear),{CFrame=CFrame.new(tool.Handle.Position+Vector3.new(0,2,0))})
+        state.tween:Play()
+        while os.clock()<deadline and state.flags.AutoFruit and not state.dead do
+            if tool.Parent~=workspace then stopMovement();if tool.Parent==lp.Backpack or tool.Parent==lp.Character then return true end;return false,"Taken by someone else or despawned" end
+            rp=root();if not rp then stopMovement();return false,"Character died" end
+            local h=tool:FindFirstChild("Handle")
+            if h and (rp.Position-h.Position).Magnitude<12 and type(firetouchinterest)=="function" then
+                pcall(firetouchinterest,rp,h,0);task.wait();pcall(firetouchinterest,rp,h,1)
+            end
+            task.wait(.25)
+        end
+        stopMovement()
+        if tool.Parent==lp.Backpack or tool.Parent==lp.Character then return true end
+        return false,tool.Parent==workspace and "Timed out" or "Taken by someone else or despawned"
+    end
+    toggle(fruitMove,"Auto collect fruit","AutoFruit",function(on)
+        if not on then stopMovement();collectInfo.Text="Auto collect: off";return end
+        table.clear(state.fruitSkip)
+        task.spawn(function()
+            while state.flags.AutoFruit and not state.dead do
+                local busy=busyReason();local cap=lp:FindFirstChild("Data") and lp.Data:FindFirstChild("FruitCap")
+                if busy then collectInfo.Text="Waiting: "..busy
+                elseif cap and ownedFruitCount()>=cap.Value then collectInfo.Text="Waiting: fruit inventory full ("..cap.Value..")"
+                else
+                    local target;for _,e in worldFruits() do if not state.fruitSkip[e.tool] then target=e;break end end
+                    if not target then collectInfo.Text="Waiting: no fruit on map"
+                    else
+                        collectInfo.Text="Collecting "..target.name.." · "..target.dist.." studs"
+                        local ok,why=collectOne(target)
+                        if ok then log("Collected: "..target.name);notify("Fruit collected",target.name);refreshFruits()
+                        elseif state.flags.AutoFruit then state.fruitSkip[target.tool]=true;log("Skipped "..target.name..": "..tostring(why)) end
+                    end
+                end
+                task.wait(1)
+            end
+        end)
+    end)
     inventoryText=label(fruitList,"",40,C.muted,11)
     connect(workspace.ChildAdded,function(v)
         task.defer(function()
