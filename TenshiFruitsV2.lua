@@ -12,7 +12,7 @@ local function boot()
     assert(lp,"Run in a Roblox client")
     local env=getgenv and getgenv() or _G
     if env.__TenshiFruitsV2 then pcall(env.__TenshiFruitsV2.destroy) end
-    local state={dead=false,connections={},esp={},visual={},tween=nil,logs={},flags={Players=false,Enemies=false,Fruits=false,Fullbright=false,NoFog=false,FOV=false,AutoEquip=false},fov=80,toolIndex=1}
+    local state={dead=false,connections={},esp={},visual={},tween=nil,logs={},flags={Players=false,Enemies=false,Fruits=false,NPCs=false,Fullbright=false,NoFog=false,FOV=false,AutoEquip=false,EnemyAssist=false},fov=80,toolIndex=1}
     env.__TenshiFruitsV2=state
     local function connect(signal,fn)
         local c=signal:Connect(fn);table.insert(state.connections,c);return c
@@ -51,7 +51,7 @@ local function boot()
     local function label(parent,text,height,color,size)
         return instance("TextLabel",{BackgroundTransparency=1,Text=text,TextColor3=color or C.text,Font=Enum.Font.Code,TextSize=size or 12,TextXAlignment=Enum.TextXAlignment.Left,TextYAlignment=Enum.TextYAlignment.Center,TextWrapped=true,Size=UDim2.new(1,0,0,height or 28)},parent)
     end
-    local title=label(bar,"TENSHI FRUITS\nClient tools · v2",40,C.text,12);title.Position=UDim2.fromOffset(12,4);title.Size=UDim2.fromOffset(160,40)
+    local title=label(bar,"TENSHI FRUITS\nClient tools · v2.1",40,C.text,12);title.Position=UDim2.fromOffset(12,4);title.Size=UDim2.fromOffset(160,40)
     local tabs=instance("Frame",{BackgroundTransparency=1,Position=UDim2.fromOffset(178,9),Size=UDim2.new(1,-224,0,30)},bar)
     instance("UIListLayout",{FillDirection=Enum.FillDirection.Horizontal,Padding=UDim.new(0,5)},tabs)
     local function button(parent,text,callback)
@@ -105,6 +105,74 @@ local function boot()
         local tool=selectedTool();local ch,h=character();if tool and ch and h and tool.Parent~=ch then h:EquipTool(tool) end
         return tool
     end
+    local function stopMovement()
+        if state.tween then state.tween:Cancel();state.tween=nil end
+        state.moveTarget=nil;state.moveGoal=nil
+    end
+    local function enemyNames()
+        local folder=workspace:FindFirstChild("Enemies");local seen={};local names={}
+        if folder then for _,enemy in folder:GetChildren() do if enemy:IsA("Model") and not seen[enemy.Name] then seen[enemy.Name]=true;table.insert(names,enemy.Name) end end end
+        table.sort(names);return names
+    end
+    local function nearestEnemy(folder,position,name)
+        local best,bestRoot,bestHumanoid,bestDistance=nil,nil,nil,800
+        if folder then for _,enemy in folder:GetChildren() do
+            if enemy:IsA("Model") and enemy.Name==name then
+                local humanoid=enemy:FindFirstChildOfClass("Humanoid")
+                local enemyRoot=enemy:FindFirstChild("HumanoidRootPart")
+                if humanoid and humanoid.Health>0 and enemyRoot and enemyRoot:IsA("BasePart") then
+                    local distance=(position-enemyRoot.Position).Magnitude
+                    if distance<bestDistance then best,bestRoot,bestHumanoid,bestDistance=enemy,enemyRoot,humanoid,distance end
+                end
+            end
+        end end
+        return best,bestRoot,bestHumanoid,bestDistance
+    end
+    state.targetName="Bandit"
+    state.assistStatus="Stopped"
+    local function disableAssist(reason)
+        state.flags.EnemyAssist=false;stopMovement();state.assistStatus=reason
+        if toggles.EnemyAssist then toggles.EnemyAssist() end
+        if reason then log(reason) end
+    end
+    local function updateAssist()
+        if not state.flags.EnemyAssist then return end
+        local ch,h=character();local rp=root()
+        if not ch or not h or h.Health<=0 or not rp then stopMovement();state.assistTarget=nil;state.inAttackRange=false;state.assistStatus="Waiting for respawn";return end
+        if h.MaxHealth>0 and h.Health/h.MaxHealth<.25 then stopMovement();state.assistTarget=nil;state.inAttackRange=false;state.assistStatus="Paused: health below 25%";return end
+        local tool=selectedTool()
+        if not tool then disableAssist("Stopped: select a usable tool first");return end
+        local enemy,enemyRoot,enemyHumanoid,distance=nearestEnemy(workspace:FindFirstChild("Enemies"),rp.Position,state.targetName)
+        if not enemy then stopMovement();state.assistStatus="Waiting for loaded "..state.targetName;state.assistTarget=nil;return end
+        local now=os.clock()
+        if state.assistTarget~=enemy then
+            stopMovement();state.assistTarget=enemy;state.observedHealth=enemyHumanoid.Health;state.lastDamageAt=now;state.lastProgressAt=now;state.previousDistance=distance
+        end
+        equip()
+        if distance>7 then
+            state.inAttackRange=false
+            state.assistStatus="Moving to "..enemy.Name.." · "..math.floor(distance).." studs"
+            if distance<(state.previousDistance or distance)-2 then state.lastProgressAt=now;state.previousDistance=distance end
+            if now-(state.lastProgressAt or now)>12 then disableAssist("Stopped: movement not progressing or rejected by server");return end
+            if not state.tween or state.moveTarget~=enemyRoot or not state.moveGoal or (enemyRoot.Position-state.moveGoal).Magnitude>8 then
+                stopMovement();state.moveTarget=enemyRoot;state.moveGoal=enemyRoot.Position
+                local goal=enemyRoot.CFrame*CFrame.new(0,0,5)
+                state.tween=TweenService:Create(rp,TweenInfo.new(math.clamp(distance/120,.15,8),Enum.EasingStyle.Linear),{CFrame=goal})
+                state.tween:Play()
+            end
+        else
+            stopMovement();state.previousDistance=distance;state.lastProgressAt=now
+            if not state.inAttackRange then state.lastDamageAt=now;state.inAttackRange=true end
+            state.assistStatus="Tool activation: "..enemy.Name.." · HP "..math.ceil(enemyHumanoid.Health)
+            if enemyHumanoid.Health<(state.observedHealth or enemyHumanoid.Health) then state.lastDamageAt=now end
+            state.observedHealth=enemyHumanoid.Health
+            if now-(state.lastDamageAt or now)>12 then disableAssist("Stopped: no enemy damage observed. Tool activation is not enough for this combat system.");return end
+            if now-(state.lastAttackAt or 0)>=.7 then
+                state.lastAttackAt=now
+                if tool.Parent==ch then tool:Activate() end
+            end
+        end
+    end
     local general=page("General")
     local playerCard=card(general[1],"Player")
     local playerInfo=label(playerCard,"Loading...",76,C.muted)
@@ -114,8 +182,8 @@ local function boot()
     button(weapon,"Equip selected",function() local t=equip();log(t and ("Equipped: "..t.Name) or "No tool available") end)
     button(weapon,"Activate equipped tool",function() local ch=lp.Character;local t=ch and ch:FindFirstChildOfClass("Tool");if t then t:Activate();log("Tool activation requested; damage is controlled by the game server") else log("Equip a tool first") end end)
     local info=card(general[2],"Build status")
-    label(info,"Working client tools: visuals, camera, tool selection, ESP, settings and live diagnostics.",88,C.muted)
-    label(info,"Auto Farm / Mastery / Raids need verified game-specific integration. This build does not claim those features.",105,Color3.fromRGB(226,188,115))
+    label(info,"Client tools plus experimental nearest-enemy assist using loaded Workspace.Enemies models.",88,C.muted)
+    label(info,"Enemy assist requests movement and normal Tool activation. Auto quests, mastery and raids are not implemented.",105,Color3.fromRGB(226,188,115))
     local function snapshot()
         local result={placeId=game.PlaceId,gameId=game.GameId,jobId=game.JobId,roots={},containers={},playerData={}}
         for _,container in {workspace,game:GetService("ReplicatedStorage")} do
@@ -138,13 +206,29 @@ local function boot()
     state.logLabel=label(diagnostics,"No errors",270,C.muted,10);state.logLabel.TextYAlignment=Enum.TextYAlignment.Top
     local automatic=page("Automatic")
     local at=card(automatic[1],"Tool management");toggle(at,"Auto equip selected","AutoEquip")
+    local assist=card(automatic[2],"Nearest enemy assist")
+    local selectedLabel=label(assist,"Target: Bandit",30,C.muted)
+    button(assist,"Select next enemy",function()
+        local names=enemyNames();if #names==0 then log("No loaded enemies found");return end
+        local index=table.find(names,state.targetName) or 0;state.targetName=names[index%#names+1]
+        state.assistTarget=nil;stopMovement();selectedLabel.Text="Target: "..state.targetName
+    end)
+    toggle(assist,"Enemy assist (test)","EnemyAssist",function(on)
+        stopMovement();state.assistTarget=nil
+        if on then
+            if game.PlaceId~=2753915549 then disableAssist("This test supports the reported First Sea place only");return end
+            state.assistStatus="Starting";log("Enemy assist enabled. It does not accept quests or bypass server movement/combat checks.")
+        else state.assistStatus="Stopped" end
+    end)
+    local assistInfo=label(assist,"Stopped",75,C.muted,11)
+    label(assist,"Select a melee/sword tool. Stops after 12s without damage or movement progress. Pauses below 25% health.",106,C.muted,11)
     local pending=card(automatic[2],"Game integration")
-    label(pending,"Quest selection, mastery, race progression and sea events cannot be implemented from screenshots alone.",100,C.muted)
+    label(pending,"Your report confirms Enemies, NPCs and map locations. Remote argument contracts are still unknown; automatic quests and raids remain unavailable.",100,C.muted)
     button(pending,"Inspect game data",function() log("Use Copy game report. It lists instance names only; it does not invoke game remotes.");show("General") end)
     local controls=card(automatic[3],"Controller")
-    local function stopMovement() if state.tween then state.tween:Cancel();state.tween=nil end end
+    
     local function stopAll()
-        stopMovement();for key in state.flags do state.flags[key]=false end
+        stopMovement();state.assistStatus="Stopped";state.assistTarget=nil;for key in state.flags do state.flags[key]=false end
         for _,render in toggles do render() end
         for _,guiObject in state.esp do guiObject:Destroy() end;table.clear(state.esp)
         if state.visual.fovCamera and state.visual.fovCamera.Parent then state.visual.fovCamera.FieldOfView=state.visual.fov end
@@ -154,7 +238,7 @@ local function boot()
     button(controls,"Stop all / Restore",stopAll)
     local miscellaneous=page("Miscellaneous")
     local esp=card(miscellaneous[1],"ESP")
-    toggle(esp,"Players","Players");toggle(esp,"Loaded enemies","Enemies");toggle(esp,"Fruit-named tools","Fruits")
+    toggle(esp,"Players","Players");toggle(esp,"Loaded enemies","Enemies");toggle(esp,"Loaded NPCs","NPCs");toggle(esp,"Fruit-named tools","Fruits")
     label(esp,"Only replicated objects can be shown. Fruit labels are name-based candidates, not verified fruit spawns.",82,C.muted,11)
     local visuals=card(miscellaneous[2],"Ambience")
     local lightProperties={"Brightness","ClockTime","Ambient","OutdoorAmbient","GlobalShadows"}
@@ -189,6 +273,7 @@ local function boot()
                 button(islands,location.Name,function()
                     local rp=root();if not rp or not location.Parent then log("Character/location unavailable");return end
                     local pivot=location:IsA("Model") and location:GetPivot() or location.CFrame
+                    if state.flags.EnemyAssist then disableAssist("Enemy assist stopped for manual travel") end
                     stopMovement();local distance=(rp.Position-pivot.Position).Magnitude
                     state.tween=TweenService:Create(rp,TweenInfo.new(math.clamp(distance/180,.2,25),Enum.EasingStyle.Linear),{CFrame=pivot+CFrame.new(0,8,0).Position})
                     state.tween:Play();log("Local movement requested: "..location.Name)
@@ -233,6 +318,7 @@ local function boot()
         end
         if state.flags.Players then for _,p in Players:GetPlayers() do if p~=lp and p.Character then add(p.Character:FindFirstChild("HumanoidRootPart"),p.DisplayName,Color3.fromRGB(170,190,255)) end end end
         if state.flags.Enemies then local enemies=workspace:FindFirstChild("Enemies");if enemies then for _,e in enemies:GetChildren() do local h=e:FindFirstChildOfClass("Humanoid");if h and h.Health>0 then add(e:FindFirstChild("HumanoidRootPart"),e.Name,Color3.fromRGB(255,185,120)) end end end end
+        if state.flags.NPCs then local folder=workspace:FindFirstChild("NPCs");if folder then for _,npc in folder:GetChildren() do add(npc:FindFirstChild("HumanoidRootPart") or npc:FindFirstChild("Head"),npc.Name,Color3.fromRGB(180,240,210)) end end end
         if state.flags.Fruits then for _,v in workspace:GetChildren() do if v:IsA("Tool") and v.Name:lower():find("fruit",1,true) then add(v:FindFirstChild("Handle"),v.Name,Color3.fromRGB(190,245,140)) end end end
         for part,bill in state.esp do if not wanted[part] or not part.Parent then bill:Destroy();state.esp[part]=nil end end
     end
@@ -244,9 +330,10 @@ local function boot()
             local cam=workspace.CurrentCamera;if cam then scale.Scale=math.min(1,(cam.ViewportSize.X-24)/840,(cam.ViewportSize.Y-24)/600) end
             local data=lp:FindFirstChild("Data");local level=data and data:FindFirstChild("Level")
             playerInfo.Text="Player: "..lp.Name.."\nLevel: "..(level and tostring(level.Value) or "not exposed").."\nCharacter: "..(root() and "Ready" or "Loading")
-            serverInfo.Text="Place: "..game.PlaceId.."\nPlayers: "..#Players:GetPlayers().."\nJob: "..game.JobId
+            serverInfo.Text=(game.PlaceId==2753915549 and "Map: First Sea\n" or "").."Place: "..game.PlaceId.."\nPlayers: "..#Players:GetPlayers().."\nJob: "..game.JobId
             local t=selectedTool();weaponText.Text="Selected: "..(t and t.Name or "None")
             if state.flags.AutoEquip then equip() end
+            updateAssist();assistInfo.Text=state.assistStatus
             espUpdate();status.Text="Client tools · "..#Players:GetPlayers().." players · "..active.." · RightShift to hide"
         end)
         if not success then status.Text="Error — open General / Diagnostics";if state.lastError~=tostring(err) then state.lastError=tostring(err);log(err) end end
@@ -264,7 +351,7 @@ local function boot()
     end
     local close=button(bar,"×",state.destroy);close.Size=UDim2.fromOffset(28,28);close.Position=UDim2.new(1,-36,0,10)
     connect(gui.Destroying,function() if not state.dead then state.destroy() end end)
-    show("General");log("Client tools initialized. Gameplay automation is not yet implemented.")
+    show("General");log("V2.1 ready. Enemy assist is experimental; automatic quests, mastery and raids are not implemented.")
 end
 local ok,err=xpcall(boot,function(message) return debug.traceback(tostring(message),2) end)
 if not ok then
