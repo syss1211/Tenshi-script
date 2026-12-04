@@ -1,8 +1,8 @@
 -- Tenshi Fruits V3 (versioned: see VERSION below): standalone client tools and runtime diagnostics.
 -- Gameplay automation is intentionally not claimed without verified integration.
 local function boot()
-    local VERSION="5.16-dev"
-    local CHANGES="5.16  verified ranged NPC hit registration; follow target from above\n5.15  WalkSpeed movement-controller fix, attack distance and hold skill\n5.14  sidebar and collapsible cards\n5.13  heal hovering above enemies\n5.12  respawn resets combat state, safer retreat spot\n5.11  heal nearby instead of walking back to the quest\n5.10  confirm dialog times out, plan adopts running task\n5.9  boss/mastery pause leveling then resume, skills only on ground\n5.8  no walking back to quest NPC mid-quest\n5.7  auto skills + weapon rotation\n5.6  chest watch (grabs chests during leveling)\n5.5  walks to enemy spawns when none is loaded\n5.4  best weapon switching, chest type filter\n5.3  fix: leveling stopped itself (invalid weapon crashed CombatController)\n5.2  confirmation dialog on conflicts\n5.1  plan enforces one task at a time (fixes standing still)\n5.0  Plan tab: progress + ordered master plan\n4.4  fruit priority over leveling, run order\n4.3  auto hit, fullbright/fog/FOV held on, icon drag fix\n4.2  auto save/load of preferences\n4.1  server hop + fruit hunt\n4.0  safe island travel (fly over, land on real ground)\n3.9  x hides to icon, unload in Settings, tab fixes\n3.8  floating launcher icon, mobile layout, anti-AFK\n3.7  travel speed control, fruit rarity\n3.6  fruit skill unlock levels\n3.5  saved mastery/boss targets\n3.4  auto collect fruit, tidier UI\n3.3  boss farming\n3.2  mastery\n3.1  fruits page"
+    local VERSION="5.17-dev"
+    local CHANGES="5.17  character Energy refill with toggle, respawn rebinding and cleanup\n5.16  verified ranged NPC hit registration; follow target from above\n5.15  WalkSpeed movement-controller fix, attack distance and hold skill\n5.14  sidebar and collapsible cards\n5.13  heal hovering above enemies\n5.12  respawn resets combat state, safer retreat spot\n5.11  heal nearby instead of walking back to the quest\n5.10  confirm dialog times out, plan adopts running task\n5.9  boss/mastery pause leveling then resume, skills only on ground\n5.8  no walking back to quest NPC mid-quest\n5.7  auto skills + weapon rotation\n5.6  chest watch (grabs chests during leveling)\n5.5  walks to enemy spawns when none is loaded\n5.4  best weapon switching, chest type filter\n5.3  fix: leveling stopped itself (invalid weapon crashed CombatController)\n5.2  confirmation dialog on conflicts\n5.1  plan enforces one task at a time (fixes standing still)\n5.0  Plan tab: progress + ordered master plan\n4.4  fruit priority over leveling, run order\n4.3  auto hit, fullbright/fog/FOV held on, icon drag fix\n4.2  auto save/load of preferences\n4.1  server hop + fruit hunt\n4.0  safe island travel (fly over, land on real ground)\n3.9  x hides to icon, unload in Settings, tab fixes\n3.8  floating launcher icon, mobile layout, anti-AFK\n3.7  travel speed control, fruit rarity\n3.6  fruit skill unlock levels\n3.5  saved mastery/boss targets\n3.4  auto collect fruit, tidier UI\n3.3  boss farming\n3.2  mastery\n3.1  fruits page"
     if not game:IsLoaded() then game.Loaded:Wait() end
     local Players=game:GetService("Players")
     local RunService=game:GetService("RunService")
@@ -1546,6 +1546,27 @@ local function boot()
     label(attacks,"Melee hit registration tested at 14 studs; Sword not separately tested. Auto Attack stays in place; Enemy Assist approaches and follows above. Damage rate remains server-controlled.",65,C.muted)
     local playerPage=page("Player")
     local movement=card(playerPage[1],"Movement")
+    function state.syncStamina()
+        local ch=lp.Character
+        local energy=ch and ch:FindFirstChild("Energy")
+        local record=state.staminaRecord
+        if record and (not state.flags.InfiniteStamina or state.dead or record.energy~=energy) then
+            record.connection:Disconnect();state.staminaRecord=nil
+        end
+        if not state.flags.InfiniteStamina or state.dead or not energy then return end
+        if not (energy:IsA("IntConstrainedValue") or energy:IsA("DoubleConstrainedValue")) then return end
+        if not state.staminaRecord then
+            local function refill()
+                if state.dead or not state.flags.InfiniteStamina or not energy.Parent then return end
+                if energy.Value<energy.MaxValue then energy.Value=energy.MaxValue end
+            end
+            state.staminaRecord={energy=energy,connection=energy.Changed:Connect(refill)}
+            refill()
+        end
+    end
+    toggle(movement,"Infinite Stamina","InfiniteStamina",function()state.syncStamina() end)
+    label(movement,"Keeps character Energy full, matching the observed reference. Server-side skill checks remain independent.",50,C.muted)
+    table.insert(state.connections,{Disconnect=function()if state.staminaRecord then state.staminaRecord.connection:Disconnect();state.staminaRecord=nil end end})
     local originals=setmetatable({},{__mode="k"})
     local speedAttributes=setmetatable({},{__mode="k"})
     local function restoreSpeedAttributes()
@@ -1567,6 +1588,7 @@ local function boot()
     end
     toggle(movement,"Noclip","Noclip",function(on)if not on then restore("CanCollide") end end)
     connect(RunService.Stepped,function()
+        state.syncStamina()
         local ch=lp.Character;local h=ch and ch:FindFirstChildOfClass("Humanoid")
         if not state.flags.WalkSpeed then restoreSpeedAttributes() end
         if h then
