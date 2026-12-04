@@ -1,8 +1,8 @@
 -- Tenshi Fruits V3 (versioned: see VERSION below): standalone client tools and runtime diagnostics.
 -- Gameplay automation is intentionally not claimed without verified integration.
 local function boot()
-    local VERSION="3.9"
-    local CHANGES="3.9  x hides to icon, unload in Settings, tab fixes\n3.8  floating launcher icon, mobile layout, anti-AFK\n3.7  travel speed control, fruit rarity\n3.6  fruit skill unlock levels\n3.5  saved mastery/boss targets\n3.4  auto collect fruit, tidier UI\n3.3  boss farming\n3.2  mastery\n3.1  fruits page"
+    local VERSION="4.0"
+    local CHANGES="4.0  safe island travel (fly over, land on real ground)\n3.9  x hides to icon, unload in Settings, tab fixes\n3.8  floating launcher icon, mobile layout, anti-AFK\n3.7  travel speed control, fruit rarity\n3.6  fruit skill unlock levels\n3.5  saved mastery/boss targets\n3.4  auto collect fruit, tidier UI\n3.3  boss farming\n3.2  mastery\n3.1  fruits page"
     if not game:IsLoaded() then game.Loaded:Wait() end
     local Players=game:GetService("Players")
     local RunService=game:GetService("RunService")
@@ -133,8 +133,38 @@ local function boot()
         return tool
     end
     local function stopMovement()
+        state.travelId=(state.travelId or 0)+1
         if state.tween then state.tween:Cancel();state.tween=nil end
         state.moveTarget=nil;state.moveGoal=nil;state.movementPurpose=nil
+    end
+    local function safeFly(label,dest,lift,ignore)
+        local rp=root();if not rp then log("Character unavailable");return end
+        stopMovement();local id=state.travelId
+        local params=RaycastParams.new();params.FilterType=Enum.RaycastFilterType.Exclude;params.IgnoreWater=true
+        local filter={lp.Character};for _,i in ignore or {} do table.insert(filter,i) end;params.FilterDescendantsInstances=filter
+        local function ground(x,z,fromY) local r=workspace:Raycast(Vector3.new(x,fromY,z),Vector3.new(0,-3000,0),params);return r and r.Position end
+        local start=rp.Position
+        local pre=ground(dest.X,dest.Z,dest.Y>100 and dest.Y+250 or 400)
+        local cruise=math.max(start.Y,pre and pre.Y or dest.Y,60)+150
+        local function leg(pos)
+            if state.dead or state.travelId~=id then return false end
+            local r=root();if not r then return false end
+            local t=TweenService:Create(r,TweenInfo.new(math.clamp((r.Position-pos).Magnitude/(180*state.speedMul),.1,25),Enum.EasingStyle.Linear),{CFrame=CFrame.new(pos)})
+            state.tween=t;t:Play();t.Completed:Wait()
+            return not state.dead and state.travelId==id
+        end
+        log("Flying to "..label.." at safe altitude")
+        if not leg(Vector3.new(start.X,cruise,start.Z)) then return end
+        if not leg(Vector3.new(dest.X,cruise,dest.Z)) then return end
+        local land=ground(dest.X,dest.Z,cruise)
+        if not land or land.Y<2 then
+            log(label..": no solid ground at the destination (open sea or not loaded); returning")
+            if leg(Vector3.new(start.X,cruise,start.Z)) then leg(start) end
+            return
+        end
+        if not leg(land+Vector3.new(0,lift or 5,0)) then return end
+        local r=root();if r then r.AssemblyLinearVelocity=Vector3.zero end
+        state.tween=nil;log("Arrived at "..label)
     end
     local function enemyNames()
         local folder=workspace:FindFirstChild("Enemies");local seen={};local names={}
@@ -1037,9 +1067,7 @@ local function boot()
                     local pivot=location:IsA("Model") and location:GetPivot() or location.CFrame
                     if state.flags.AutoChest then stopChest("Chest route stopped for manual travel") end
                     if state.flags.EnemyAssist then disableAssist("Enemy assist stopped for manual travel") end
-                    stopMovement();local distance=(rp.Position-pivot.Position).Magnitude
-                    state.tween=TweenService:Create(rp,TweenInfo.new(math.clamp(distance/(180*state.speedMul),.2,25),Enum.EasingStyle.Linear),{CFrame=pivot+CFrame.new(0,8,0).Position})
-                    state.tween:Play();log("Local movement requested: "..location.Name)
+                    safeFly(location.Name,pivot.Position,6)
                 end)
             end
         end
@@ -1056,9 +1084,7 @@ local function boot()
                     local rp=root();if not rp or not npc.Parent then log("NPC or character unavailable");return end
                     if state.flags.AutoChest then stopChest("Chest route stopped for NPC travel") end
                     if state.flags.EnemyAssist then disableAssist("Enemy assist stopped for NPC travel") end
-                    stopMovement();local pivot=npc:GetPivot();local distance=(rp.Position-pivot.Position).Magnitude
-                    state.tween=TweenService:Create(rp,TweenInfo.new(math.clamp(distance/(120*state.speedMul),.2,25),Enum.EasingStyle.Linear),{CFrame=pivot*CFrame.new(0,0,5)})
-                    state.tween:Play();log("Moving to NPC: "..npc.Name..". Interact using the game's own prompt.")
+                    safeFly(npc.Name,npc:GetPivot().Position+Vector3.new(0,0,5),5,{npc});log("Arrived near NPC: "..npc.Name..". Interact using the game's own prompt.")
                 end);destination.Name="NPCDestination"
             end
         end end
