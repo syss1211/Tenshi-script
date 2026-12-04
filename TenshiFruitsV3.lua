@@ -1,8 +1,8 @@
 -- Tenshi Fruits V3 (versioned: see VERSION below): standalone client tools and runtime diagnostics.
 -- Gameplay automation is intentionally not claimed without verified integration.
 local function boot()
-    local VERSION="5.0"
-    local CHANGES="5.0  Plan tab: progress + ordered master plan\n4.4  fruit priority over leveling, run order\n4.3  auto hit, fullbright/fog/FOV held on, icon drag fix\n4.2  auto save/load of preferences\n4.1  server hop + fruit hunt\n4.0  safe island travel (fly over, land on real ground)\n3.9  x hides to icon, unload in Settings, tab fixes\n3.8  floating launcher icon, mobile layout, anti-AFK\n3.7  travel speed control, fruit rarity\n3.6  fruit skill unlock levels\n3.5  saved mastery/boss targets\n3.4  auto collect fruit, tidier UI\n3.3  boss farming\n3.2  mastery\n3.1  fruits page"
+    local VERSION="5.4"
+    local CHANGES="5.4  best weapon switching, chest type filter\n5.3  fix: leveling stopped itself (invalid weapon crashed CombatController)\n5.2  confirmation dialog on conflicts\n5.1  plan enforces one task at a time (fixes standing still)\n5.0  Plan tab: progress + ordered master plan\n4.4  fruit priority over leveling, run order\n4.3  auto hit, fullbright/fog/FOV held on, icon drag fix\n4.2  auto save/load of preferences\n4.1  server hop + fruit hunt\n4.0  safe island travel (fly over, land on real ground)\n3.9  x hides to icon, unload in Settings, tab fixes\n3.8  floating launcher icon, mobile layout, anti-AFK\n3.7  travel speed control, fruit rarity\n3.6  fruit skill unlock levels\n3.5  saved mastery/boss targets\n3.4  auto collect fruit, tidier UI\n3.3  boss farming\n3.2  mastery\n3.1  fruits page"
     if not game:IsLoaded() then game.Loaded:Wait() end
     local Players=game:GetService("Players")
     local RunService=game:GetService("RunService")
@@ -131,8 +131,40 @@ local function boot()
         state.toolIndex=math.clamp(state.toolIndex,1,math.max(1,#list))
         local tool=list[state.toolIndex];if tool then state.toolName=tool.Name end;return tool
     end
+    -- The game's CombatController errors on tools without weapon data (generic "Tool", fruits). Combat features use a real M1 weapon.
+    local function combatTool()
+        local t=selectedTool()
+        local function ok(x) local w=x:GetAttribute("WeaponType");return w=="Melee" or w=="Sword" or w=="Gun" end
+        if state.flags.BestWeapon then
+            if not state.bestName or os.clock()-(state.bestAt or 0)>20 then
+                state.bestAt=os.clock();local bt,bs
+                for _,c in tools() do if ok(c) then local lv=c:FindFirstChild("Level");local s=lv and tonumber(lv.Value) or 0;if not bs or s>bs then bt,bs=c,s end end end
+                if bt then state.bestName=bt.Name end
+            end
+            if state.bestName and state.bestName~=state.toolName then
+                for _,c in tools() do if c.Name==state.bestName and ok(c) then log("Best weapon (highest mastery): "..c.Name);state.toolName=c.Name;t=c;break end end
+            end
+        end
+        if t and ok(t) then return t end
+        local best
+        for _,rank in {"Melee","Sword","Gun"} do for _,c in tools() do if not best and c:GetAttribute("WeaponType")==rank then best=c end end end
+        if best then
+            if state.toolName~=best.Name then log("Selected tool '"..tostring(state.toolName).."' cannot attack; combat now uses '"..best.Name.."'");state.toolName=best.Name end
+            return best
+        end
+        return t
+    end
+    state.badTool={}
+    function state.doAttack(tool)
+        if state.combatController and not state.badTool[tool.Name] then
+            local ok,err=pcall(state.combatController.Attack,state.combatController,tool)
+            if ok then return end
+            state.badTool[tool.Name]=true;log("CombatController rejected '"..tool.Name.."': "..tostring(err):sub(1,70)..". Using plain activation.")
+        end
+        tool:Activate()
+    end
     local function equip()
-        local tool=selectedTool();local ch,h=character();if tool and ch and h and tool.Parent~=ch then h:EquipTool(tool) end
+        local tool=combatTool();local ch,h=character();if tool and ch and h and tool.Parent~=ch then h:EquipTool(tool) end
         return tool
     end
     local function stopMovement()
@@ -224,7 +256,7 @@ local function boot()
             end
         end
         if not state.recoveryCFrame then state.recoveryCFrame=rp.CFrame end
-        local tool=selectedTool()
+        local tool=combatTool()
         if not tool then disableAssist("Stopped: select a usable tool first");return end
         local enemy,enemyRoot,enemyHumanoid,distance
         local current=state.assistTarget
@@ -284,7 +316,7 @@ local function boot()
                         local module=controllers and controllers:FindFirstChild("CombatController")
                         if module then local ok,result=pcall(require,module);if ok and type(result)=="table" and type(result.Attack)=="function" then state.combatController=result end end
                     end
-                    if state.combatController then state.combatController:Attack(tool) else tool:Activate() end
+                    state.doAttack(tool)
                 end
             end
         end
@@ -545,6 +577,7 @@ local function boot()
     state.logLabel=label(diagnostics,"No errors",270,C.muted,10);state.logLabel.TextYAlignment=Enum.TextYAlignment.Top
     local automatic=page("Automatic")
     local at=card(automatic[1],"Tool management");toggle(at,"Auto equip selected","AutoEquip")
+    toggle(at,"Auto best weapon (highest mastery)","BestWeapon",function() state.bestName=nil end)
     local leveling=card(automatic[1],"First Sea leveling")
     toggle(leveling,"Auto level quests","AutoQuest",function(on)
         if on then
@@ -624,6 +657,16 @@ local function boot()
         end
     end
     toggle(chestCard,"Auto chest route","AutoChest",configureChest)
+    -- Chest model names come from the game's own ClientChest/ChestTypes scripts.
+    state.chestAllow={SilverChest=false,GoldChest=true,DiamondChest=true,FragChest=true,MirageChest=true}
+    do
+        local pretty={SilverChest="Silver",GoldChest="Gold",DiamondChest="Diamond",FragChest="Fragment",MirageChest="Mirage"}
+        for _,name in {"SilverChest","GoldChest","DiamondChest","FragChest","MirageChest"} do
+            local b;b=button(chestCard,"",function() state.chestAllow[name]=not state.chestAllow[name];state.chestTarget=nil;stopMovement() end)
+            b.Size=UDim2.new(1,0,0,isTouch and 36 or 28)
+            task.spawn(function() while not state.dead do b.Text=pretty[name].." chest: "..(state.chestAllow[name] and "GO" or "SKIP");b.TextColor3=state.chestAllow[name] and C.accent or C.muted;task.wait(.4) end end)
+        end
+    end
     local chestInfo=label(chestCard,"Stopped",70,C.muted,11)
     local function stopChest(reason)
         state.flags.AutoChest=false;state.chestTarget=nil;stopMovement();chestInfo.Text=reason
@@ -644,11 +687,11 @@ local function boot()
         if not part then
             for _,chest in folder:GetChildren() do
                 local candidate=chest:IsA("BasePart") and chest or (chest:FindFirstChild("RootPart") or chest:FindFirstChildWhichIsA("BasePart",true))
-                if candidate then local d=(rp.Position-candidate.Position).Magnitude;if d<distance then part=candidate;distance=d end end
+                if candidate and state.chestAllow[chest.Name]~=false then local d=(rp.Position-candidate.Position).Magnitude;if d<distance then part=candidate;distance=d end end
             end
             state.chestTarget=part;state.chestStartedAt=os.clock()
         end
-        if not part then chestInfo.Text="Waiting for a loaded chest within 2500 studs";return end
+        if not part then chestInfo.Text="Waiting for a chest you allowed (see GO/SKIP) within 2500 studs";return end
         if distance>4 then
             if os.clock()-(state.chestStartedAt or os.clock())>30 then stopChest("Chest route stopped: movement timeout");return end
             if state.moveTarget~=part or not state.tween then
@@ -1184,7 +1227,7 @@ local function boot()
     local progress=card(planPage[1],"Progress")
     local progInfo=label(progress,"Loading...",200,C.muted,11)
     local planCard=card(planPage[2],"Run order (top runs first)")
-    local conductor={order={"Fruits","Level","Boss","Mastery"},enabled={Fruits=true,Level=true,Boss=false,Mastery=false},done={},current=nil}
+    local conductor={order={"Fruits","Level","Boss","Mastery","Chest"},enabled={Fruits=true,Level=true,Boss=false,Mastery=false,Chest=false},done={},current=nil}
     state.plan=conductor
     local function fruitsAvailable()
         local cap=lp:FindFirstChild("Data") and lp.Data:FindFirstChild("FruitCap")
@@ -1197,6 +1240,7 @@ local function boot()
         Level={flag="AutoQuest",title="Level up (quests)",avail=function() return game.PlaceId==2753915549 end,cooldown=60},
         Boss={flag="BossFarm",title="Boss farm",avail=function() return true end,cooldown=600},
         Mastery={flag="MasteryGoal",title="Weapon mastery",avail=function() return true end,cooldown=600},
+        Chest={flag="AutoChest",title="Chest route",avail=function() return true end,cooldown=300},
     }
     local rowsHolder=instance("Frame",{Size=UDim2.new(1,0,0,0),AutomaticSize=Enum.AutomaticSize.Y,BackgroundTransparency=1},planCard)
     instance("UIListLayout",{Padding=UDim.new(0,5),SortOrder=Enum.SortOrder.LayoutOrder},rowsHolder)
@@ -1221,6 +1265,47 @@ local function boot()
         if type(data.enabled)=="table" then for k in defs do if type(data.enabled[k])=="boolean" then conductor.enabled[k]=data.enabled[k] end end end
         rebuild()
     end
+    -- Confirmation dialog (queued, one at a time). Used whenever the plan finds a conflicting feature switched on.
+    local askQueue,asking={},false
+    local function askConfirm(text,onYes,onNo)
+        table.insert(askQueue,{text,onYes,onNo})
+        pcall(function() game:GetService("StarterGui"):SetCore("SendNotification",{Title="Tenshi Fruits",Text="Confirmation needed",Duration=5}) end)
+        if asking then return end
+        asking=true
+        task.spawn(function()
+            while #askQueue>0 and not state.dead do
+                local q=table.remove(askQueue,1);local answer
+                local overlay=instance("Frame",{Size=UDim2.fromScale(1,1),BackgroundColor3=Color3.new(0,0,0),BackgroundTransparency=.5,BorderSizePixel=0,ZIndex=100,Active=true},gui)
+                local box=instance("Frame",{AnchorPoint=Vector2.new(.5,.5),Position=UDim2.fromScale(.5,.5),Size=UDim2.fromOffset(360,170),BackgroundColor3=C.panel,BorderSizePixel=0,ZIndex=101},overlay);corner(box,10);border(box,C.accent)
+                local msg=label(box,q[1],100,C.text,13);msg.Position=UDim2.fromOffset(14,12);msg.Size=UDim2.new(1,-28,0,90);msg.AutomaticSize=Enum.AutomaticSize.None;msg.TextYAlignment=Enum.TextYAlignment.Top
+                local yes=button(box,"Yes, turn it off",function() answer=true end);yes.Size=UDim2.new(.5,-20,0,40);yes.Position=UDim2.new(0,14,1,-52);yes.TextColor3=C.accent
+                local no=button(box,"No, keep it",function() answer=false end);no.Size=UDim2.new(.5,-20,0,40);no.Position=UDim2.new(.5,6,1,-52)
+                while answer==nil and not state.dead do task.wait(.1) end
+                overlay:Destroy()
+                if answer~=nil then pcall(answer and q[2] or q[3]) end
+            end
+            asking=false
+        end)
+    end
+    local asked={}
+    -- Only the running task may own movement/combat. A conflicting feature is never switched off silently: the user confirms.
+    local function enforce()
+        local keep=conductor.current and defs[conductor.current].flag
+        for _,d in defs do
+            if d.flag~=keep and state.flags[d.flag] then
+                if not asked[d.flag] then
+                    asked[d.flag]=true
+                    local running=conductor.current and defs[conductor.current].title or "the plan"
+                    askConfirm("'"..d.title.."' is on, but the plan is running '"..running.."'. Both together make the character stand still or fight over control.\n\nTurn '"..d.title.."' off?",
+                        function() pcall(state.toggleApply[d.flag],false) end,
+                        function() conductor.current=nil;state.flags.Conductor=false;if toggles.Conductor then toggles.Conductor() end;log("Plan turned off; '"..d.title.."' stays on") end)
+                end
+            else asked[d.flag]=nil end
+        end
+        if conductor.current=="Level" and state.flags.AutoQuest and not state.flags.EnemyAssist then
+            pcall(state.toggleApply.AutoQuest,false);pcall(state.toggleApply.AutoQuest,true);log("Plan: leveling had lost its enemy assist; restarted it")
+        end
+    end
     local function tick()
         local cur=conductor.current
         if cur and not state.flags[defs[cur].flag] then conductor.done[cur]=os.clock();cur=nil;conductor.current=nil end
@@ -1231,11 +1316,12 @@ local function boot()
                 if not (cd and os.clock()-cd<d.cooldown) and d.avail() then chosen=k;break end
             end
         end
-        if cur==chosen then return end
+        if cur==chosen then enforce();return end
         if cur then pcall(state.toggleApply[defs[cur].flag],false);conductor.current=nil end
+        enforce()
         if chosen then
             pcall(state.toggleApply[defs[chosen].flag],true)
-            if state.flags[defs[chosen].flag] then conductor.current=chosen;log("Plan: now running "..defs[chosen].title) else conductor.done[chosen]=os.clock();log("Plan: "..defs[chosen].title.." could not start; retrying later") end
+            if state.flags[defs[chosen].flag] then conductor.current=chosen;enforce();log("Plan: now running "..defs[chosen].title) else conductor.done[chosen]=os.clock();log("Plan: "..defs[chosen].title.." could not start; retrying later") end
         end
     end
     local running=false
@@ -1250,7 +1336,7 @@ local function boot()
             end)
         end
     end)
-    button(planCard,"Reset to recommended order",function() conductor.order={"Fruits","Level","Boss","Mastery"};conductor.enabled={Fruits=true,Level=true,Boss=false,Mastery=false};rebuild() end)
+    button(planCard,"Reset to recommended order",function() conductor.order={"Fruits","Level","Boss","Mastery","Chest"};conductor.enabled={Fruits=true,Level=true,Boss=false,Mastery=false,Chest=false};rebuild() end)
     label(planCard,"A task above Level runs first whenever it is available (fruit on the map; boss/mastery until done). Tasks below Level never run because Level is always available.",100,C.muted,11)
     rebuild()
     local start={};local t0=os.clock()
@@ -1274,12 +1360,12 @@ local function boot()
     local settings=page("Settings")
     local config=card(settings[1],"Configuration")
     local configPath="TenshiFruitsV2-settings.json"
-    local safeKeys={"Players","Enemies","NPCs","Chests","Boats","SeaBeasts","Fruits","Fullbright","NoFog","FOV","FruitNotify","AntiAFK","AutoEquip"}
+    local safeKeys={"Players","Enemies","NPCs","Chests","Boats","SeaBeasts","Fruits","Fullbright","NoFog","FOV","FruitNotify","AntiAFK","AutoEquip","BestWeapon"}
     function state.collectPrefs()
         local flags={};for _,k in safeKeys do flags[k]=state.flags[k]==true end
         local cam=workspace.CurrentCamera;local v=cam and cam.ViewportSize or Vector2.new(800,600);local pos=launcher.Position
         local p=Vector2.new(pos.X.Scale*v.X+pos.X.Offset,pos.Y.Scale*v.Y+pos.Y.Offset)
-        return Http:JSONEncode({version=2,fov=state.fov,toolName=state.toolName,targetName=state.targetName,statKey=state.statKey,masteryTarget=state.masteryTarget,bossKillsTarget=state.bossKillsTarget,speedMul=state.speedMul,flags=flags,plan=state.plan and {order=state.plan.order,enabled=state.plan.enabled} or nil,rarity=state.fruitMinRarity,launcher={x=math.floor(p.X),y=math.floor(p.Y),size=state.launchSize}})
+        return Http:JSONEncode({version=2,fov=state.fov,toolName=state.toolName,targetName=state.targetName,statKey=state.statKey,masteryTarget=state.masteryTarget,bossKillsTarget=state.bossKillsTarget,speedMul=state.speedMul,flags=flags,chestAllow=state.chestAllow,plan=state.plan and {order=state.plan.order,enabled=state.plan.enabled} or nil,rarity=state.fruitMinRarity,launcher={x=math.floor(p.X),y=math.floor(p.Y),size=state.launchSize}})
     end
     button(config,"Save settings now",function()
         assert(type(writefile)=="function","File saving unavailable in this runtime")
@@ -1304,6 +1390,7 @@ local function boot()
             if type(v)=="boolean" and apply and (state.flags[k]==true)~=v then pcall(apply,v) end
         end end
         if state.planApply then pcall(state.planApply,data.plan) end
+        if type(data.chestAllow)=="table" then for k in state.chestAllow do if type(data.chestAllow[k])=="boolean" then state.chestAllow[k]=data.chestAllow[k] end end end
         if type(data.rarity)=="number" and data.rarity==data.rarity then state.fruitMinRarity=math.clamp(math.floor(data.rarity),0,4);if minRarityButton then minRarityButton.Text="Notify from: "..rarityNames[state.fruitMinRarity+1] end end
         local l=data.launcher
         if type(l)=="table" and type(l.x)=="number" and type(l.y)=="number" then
@@ -1404,7 +1491,7 @@ local function boot()
             local module=controllers and controllers:FindFirstChild("CombatController")
             if module then local ok,result=pcall(require,module);if ok and type(result)=="table" and type(result.Attack)=="function" then state.combatController=result end end
         end
-        if state.combatController then state.combatController:Attack(tool) else tool:Activate() end
+        state.doAttack(tool)
     end
     end
     local elapsed=0
